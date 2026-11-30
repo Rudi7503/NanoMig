@@ -170,6 +170,8 @@ Special thanks to **Till Harbaum** ([harbaum](https://github.com/harbaum)) for t
 Many thanks to **Alastair M. Robinson** ([robinsonb5](https://github.com/robinsonb5)) for his contributions to the **NanoMig**, in particular **Fastram** and **68020** cpu!  
 Many thanks to **Mateusz Nalewajski** ([m1nl](https://github.com/m1nl)) and **djnice** ([djnice](https://github.com/djnice)) for the implementation of the **AGA chipset** with Embedded Block Ram and many more contributions!
 
+**Toby** ([@toby01019](https://github.com/toby01019)) — Hands-on MiSTer hardware testing of the HAM graphics test suite and the audio demo, sprite engine testing and feedback, and creative direction and playtesting for Horror Demo V20.
+
 ---
 
 ## 🎵 Next-Gen 32-Channel Audio Engine & Biquad DSP Pipeline
