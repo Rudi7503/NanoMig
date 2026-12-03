@@ -183,7 +183,8 @@ module sprite_engine_dma (
     //   16 slots x 128 x 64-bit words (<= 1024 Bytes per sprite)
     // ----------------------------------------------------------------
     (* syn_ramstyle = "block_ram" *) reg [63:0] pat_bram [0:2047];
-    reg [31:0] pat_tag_ptr [0:15];
+    reg [31:0] pat_tag_ptr   [0:15];
+    reg [7:0]  pat_tag_words [0:15];
     reg [15:0] pat_tag_valid;
     reg [1:0]  pat_nru [0:15];
 
@@ -193,6 +194,7 @@ module sprite_engine_dma (
     reg        pat_zero_found;
     reg [3:0]  pat_zero_slot;
     reg [3:0]  pat_active_slot;
+    reg [7:0]  pat_req_words;
     reg [7:0]  pat_fill_rem;
     reg [7:0]  pat_fill_idx;
     reg [1:0]  pat_cur_burst_m1;
@@ -330,8 +332,9 @@ module sprite_engine_dma (
 
             pat_tag_valid          <= 16'd0;
             for (idx_k = 0; idx_k < 16; idx_k = idx_k + 1) begin
-                pat_tag_ptr[idx_k] <= 32'd0;
-                pat_nru[idx_k]     <= 2'd0;
+                pat_tag_ptr[idx_k]   <= 32'd0;
+                pat_tag_words[idx_k] <= 8'd0;
+                pat_nru[idx_k]       <= 2'd0;
             end
             pat_scan_idx           <= 4'd0;
             pat_free_found         <= 1'b0;
@@ -339,6 +342,7 @@ module sprite_engine_dma (
             pat_zero_found         <= 1'b0;
             pat_zero_slot          <= 4'd0;
             pat_active_slot        <= 4'd0;
+            pat_req_words          <= 8'd0;
             pat_fill_rem           <= 8'd0;
             pat_fill_idx           <= 8'd0;
             pat_cur_burst_m1       <= 2'd0;
@@ -556,6 +560,7 @@ module sprite_engine_dma (
                             spr_start_line <= 1'b1;
 
                             if (is_small_sprite) begin
+                                pat_req_words   <= small_words_calc[7:0];
                                 pat_fill_rem    <= small_words_calc[7:0];
                                 pat_line_off    <= (eval_rel_y[6:0] * eval_eff_w[6:0]);
                                 pat_scan_idx    <= 4'd0;
@@ -587,12 +592,18 @@ module sprite_engine_dma (
                 // --- Tier 3: Pattern Cache Tag Lookup & Clock/NRU Victim Selection ---
                 S_PAT_LOOKUP: begin
                     if (pat_tag_valid[pat_scan_idx] && (pat_tag_ptr[pat_scan_idx] == d_data_ptr)) begin
-                        // Cache Hit: 0 RAM accesses!
                         pat_active_slot <= pat_scan_idx;
-                        if (pat_nru[pat_scan_idx] != 2'd3)
-                            pat_nru[pat_scan_idx] <= pat_nru[pat_scan_idx] + 2'd1;
-                        pat_rd_stage    <= 2'd0;
-                        state           <= S_PAT_STREAM;
+                        if (pat_tag_words[pat_scan_idx] >= pat_req_words) begin
+                            // Cache Hit: 0 RAM accesses!
+                            if (pat_nru[pat_scan_idx] != 2'd3)
+                                pat_nru[pat_scan_idx] <= pat_nru[pat_scan_idx] + 2'd1;
+                            pat_rd_stage    <= 2'd0;
+                            state           <= S_PAT_STREAM;
+                        end else begin
+                            // Same pointer, larger word count needed: refill same slot
+                            pat_fill_idx    <= 8'd0;
+                            state           <= S_PAT_FILL_REQ;
+                        end
                     end else begin
                         if (!pat_tag_valid[pat_scan_idx] && !pat_free_found) begin
                             pat_free_found <= 1'b1;
@@ -661,6 +672,7 @@ module sprite_engine_dma (
 
                 S_PAT_COMMIT: begin
                     pat_tag_ptr[pat_active_slot]   <= d_data_ptr;
+                    pat_tag_words[pat_active_slot] <= pat_req_words;
                     pat_tag_valid[pat_active_slot] <= 1'b1;
                     pat_nru[pat_active_slot]       <= 2'd1;
                     pat_rd_stage                   <= 2'd0;
