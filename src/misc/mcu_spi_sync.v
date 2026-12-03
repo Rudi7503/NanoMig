@@ -11,6 +11,7 @@
     MOSI & MISO sampled on falling edge.
 */
 
+(* syn_hier = "hard" *)
 module mcu_spi_sync (
   input        clk,          // local core clock (28.53 MHz, phase-locked 1:3 to clk_fast)
   input        clk_fast,     // fast global clock (85.59 MHz) for SPI oversampling & sysctrl
@@ -117,12 +118,20 @@ assign mcu_hid_strobe = strobe_28 && (spi_target == 8'd1);
 assign mcu_osd_strobe = strobe_28 && (spi_target == 8'd2);
 assign mcu_sdc_strobe = strobe_28 && (spi_target == 8'd3);
 
-wire [7:0] in_byte =
-    (spi_target == 8'd0) ? mcu_sys_din :
+wire [7:0] slow_in_byte =
     (spi_target == 8'd1) ? mcu_hid_din :
     (spi_target == 8'd2) ? mcu_osd_din :
     (spi_target == 8'd3) ? mcu_sdc_din :
     8'h00;
+
+// Pipeline clk28 -> clk_fast (142.86 MHz) MISO inputs so spi_dout_reg can stay at U13 IOB
+// without cross-clock setup violations; sysctrl (target 0) stays zero-latency.
+(* syn_preserve = 1 *) reg [7:0] slow_in_byte_r = 8'h00;
+always @(posedge clk_fast) begin
+    slow_in_byte_r <= slow_in_byte;
+end
+
+wire [7:0] in_byte = spi_target_is0 ? mcu_sys_din : slow_in_byte_r;
 
 // Registered glitch-free MISO output @ 142.86 MHz (single FF -> OBUF, zero combinational glitches):
 // New MSB is valid on spi_io_dout within ~35..43 ns of bit 7 falling edge,

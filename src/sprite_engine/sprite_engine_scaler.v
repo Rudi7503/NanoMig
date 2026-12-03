@@ -43,157 +43,226 @@ module sprite_engine_scaler (
     output reg  [7:0]  dst_g,
     output reg  [7:0]  dst_b,
     output reg  [7:0]  dst_alpha,
-    output reg         dst_opaque
+    output reg         dst_opaque,
+    output wire        busy
 );
+
+    // ----------------------------------------------------------------
+    // 8-Entry Input Skid FIFO (prevents pixel drops during 2x/4x repeat or RMW stall)
+    // ----------------------------------------------------------------
+    reg [7:0] skid_r     [0:7];
+    reg [7:0] skid_g     [0:7];
+    reg [7:0] skid_b     [0:7];
+    reg [7:0] skid_alpha [0:7];
+    reg       skid_opaque[0:7];
+    reg [2:0] skid_wr_ptr;
+    reg [2:0] skid_rd_ptr;
+    reg [3:0] skid_count;
 
     // Q6 accumulator for sub-pixel sampling
     reg [20:0] q6_accum;      // 15-bit integer, 6-bit fraction
     reg signed [16:0] cur_dst_x;
     wire dst_in_bounds = (cur_dst_x >= 17'sd0) && (cur_dst_x < 17'sd2048);
     reg [14:0] src_px_cnt;
-    reg [14:0] orig_w_m1;
 
     // Previous pixel staging for smooth interpolation / box filtering
     reg [7:0] prev_r, prev_g, prev_b, prev_alpha;
     reg       prev_opaque;
 
-    // Linear interpolation math: C = (P0 * (64 - frac) + P1 * frac) >> 6
-    wire [5:0] frac = q6_accum[5:0];
-    wire [6:0] inv_frac = 7'd64 - {1'b0, frac};
+    // Front of skid FIFO
+    wire [7:0] cur_r      = skid_r[skid_rd_ptr];
+    wire [7:0] cur_g      = skid_g[skid_rd_ptr];
+    wire [7:0] cur_b      = skid_b[skid_rd_ptr];
+    wire [7:0] cur_alpha  = skid_alpha[skid_rd_ptr];
+    wire       cur_opaque = skid_opaque[skid_rd_ptr];
 
-    wire [14:0] blend_r = (prev_r * inv_frac) + (src_r * frac);
-    wire [14:0] blend_g = (prev_g * inv_frac) + (src_g * frac);
-    wire [14:0] blend_b = (prev_b * inv_frac) + (src_b * frac);
-    wire [14:0] blend_a = (prev_alpha * inv_frac) + (src_alpha * frac);
+    // Linear interpolation math: C = prev + (((cur - prev) * frac) >>> 6) (4 MULTs instead of 8, bit-exact floor)
+    wire [5:0] frac = q6_accum[5:0];
+
+    wire signed [8:0]  diff_r = $signed({1'b0, cur_r}) - $signed({1'b0, prev_r});
+    wire signed [8:0]  diff_g = $signed({1'b0, cur_g}) - $signed({1'b0, prev_g});
+    wire signed [8:0]  diff_b = $signed({1'b0, cur_b}) - $signed({1'b0, prev_b});
+    wire signed [8:0]  diff_a = $signed({1'b0, cur_alpha}) - $signed({1'b0, prev_alpha});
+    wire signed [15:0] prod_r = diff_r * $signed({1'b0, frac});
+    wire signed [15:0] prod_g = diff_g * $signed({1'b0, frac});
+    wire signed [15:0] prod_b = diff_b * $signed({1'b0, frac});
+    wire signed [15:0] prod_a = diff_a * $signed({1'b0, frac});
+    wire signed [9:0]  interp_r = $signed({2'b00, prev_r}) + (prod_r >>> 6);
+    wire signed [9:0]  interp_g = $signed({2'b00, prev_g}) + (prod_g >>> 6);
+    wire signed [9:0]  interp_b = $signed({2'b00, prev_b}) + (prod_b >>> 6);
+    wire signed [9:0]  interp_a = $signed({2'b00, prev_alpha}) + (prod_a >>> 6);
 
     // Box filter math for half shrink (x_scale == 128): (P0 + P1 + 1) >> 1
-    wire [8:0] box_r = {1'b0, prev_r} + {1'b0, src_r} + 9'd1;
-    wire [8:0] box_g = {1'b0, prev_g} + {1'b0, src_g} + 9'd1;
-    wire [8:0] box_b = {1'b0, prev_b} + {1'b0, src_b} + 9'd1;
+    wire [8:0] box_r = {1'b0, prev_r} + {1'b0, cur_r} + 9'd1;
+    wire [8:0] box_g = {1'b0, prev_g} + {1'b0, cur_g} + 9'd1;
+    wire [8:0] box_b = {1'b0, prev_b} + {1'b0, cur_b} + 9'd1;
 
     wire [20:0] next_q6 = q6_accum + {12'd0, x_scale};
 
+    wire can_consume = (skid_count > 4'd0) && (src_px_cnt < orig_w_px) && step_en;
+    reg  skid_pop;
+
+    always @(*) begin
+        skid_pop = 1'b0;
+        if (can_consume) begin
+            if (x_scale == 9'd64)
+                skid_pop = 1'b1;
+            else if (x_scale < 9'd64)
+                skid_pop = (q6_accum[20:6] != next_q6[20:6]);
+            else
+                skid_pop = 1'b1;
+        end
+    end
+
+    wire skid_push = src_valid;
+    wire [3:0] next_skid_count = skid_count + (skid_push ? 4'd1 : 4'd0) - (skid_pop ? 4'd1 : 4'd0);
+    reg  scaler_active;
+    assign busy = scaler_active || dst_valid;
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            q6_accum    <= 21'd0;
-            cur_dst_x   <= 17'sd0;
-            src_px_cnt  <= 15'd0;
-            dst_valid   <= 1'b0;
-            dst_x       <= 11'd0;
-            dst_r       <= 8'h00;
-            dst_g       <= 8'h00;
-            dst_b       <= 8'h00;
-            dst_alpha   <= 8'h00;
-            dst_opaque  <= 1'b0;
-            src_ack     <= 1'b0;
-            prev_r      <= 8'h00;
-            prev_g      <= 8'h00;
-            prev_b      <= 8'h00;
-            prev_alpha  <= 8'h00;
-            prev_opaque <= 1'b0;
+            skid_wr_ptr   <= 3'd0;
+            skid_rd_ptr   <= 3'd0;
+            skid_count    <= 4'd0;
+            q6_accum      <= 21'd0;
+            cur_dst_x     <= 17'sd0;
+            src_px_cnt    <= 15'd0;
+            dst_valid     <= 1'b0;
+            dst_x         <= 11'd0;
+            dst_r         <= 8'h00;
+            dst_g         <= 8'h00;
+            dst_b         <= 8'h00;
+            dst_alpha     <= 8'h00;
+            dst_opaque    <= 1'b0;
+            src_ack       <= 1'b0;
+            prev_r        <= 8'h00;
+            prev_g        <= 8'h00;
+            prev_b        <= 8'h00;
+            prev_alpha    <= 8'h00;
+            prev_opaque   <= 1'b0;
+            scaler_active <= 1'b0;
         end else if (start_line) begin
-            q6_accum    <= 21'd0;
-            cur_dst_x   <= h_flip ? ($signed({2'b00, orig_w_px}) + $signed({x_pos[15], x_pos}) - 17'sd1) : $signed({x_pos[15], x_pos});
-            src_px_cnt  <= 15'd0;
-            orig_w_m1   <= (orig_w_px != 15'd0) ? (orig_w_px - 15'd1) : 15'd0;
-            dst_valid   <= 1'b0;
-            src_ack     <= (orig_w_px != 15'd0); // Request first pixel
-            prev_opaque <= 1'b0;
-        end else if (src_valid && src_ack && step_en) begin
-            // 1:1 Scale Pass-through (Fast Path)
-            if (x_scale == 9'd64) begin
-                dst_valid   <= dst_in_bounds;
-                dst_x       <= cur_dst_x[10:0];
-                dst_r       <= src_r;
-                dst_g       <= src_g;
-                dst_b       <= src_b;
-                dst_alpha   <= src_alpha;
-                dst_opaque  <= src_opaque;
+            skid_wr_ptr   <= 3'd0;
+            skid_rd_ptr   <= 3'd0;
+            skid_count    <= 4'd0;
+            q6_accum      <= 21'd0;
+            cur_dst_x     <= h_flip ? ($signed({2'b00, orig_w_px}) + $signed({x_pos[15], x_pos}) - 17'sd1) : $signed({x_pos[15], x_pos});
+            src_px_cnt    <= 15'd0;
+            dst_valid     <= 1'b0;
+            src_ack       <= (orig_w_px != 15'd0);
+            prev_opaque   <= 1'b0;
+            scaler_active <= (orig_w_px != 15'd0);
+        end else begin
+            if (src_px_cnt >= orig_w_px && skid_count == 4'd0)
+                scaler_active <= 1'b0;
+            // Skid FIFO push/pop
+            if (skid_push) begin
+                skid_r[skid_wr_ptr]      <= src_r;
+                skid_g[skid_wr_ptr]      <= src_g;
+                skid_b[skid_wr_ptr]      <= src_b;
+                skid_alpha[skid_wr_ptr]  <= src_alpha;
+                skid_opaque[skid_wr_ptr] <= src_opaque;
+                skid_wr_ptr <= skid_wr_ptr + 3'd1;
+            end
+            if (skid_pop) begin
+                skid_rd_ptr <= skid_rd_ptr + 3'd1;
+            end
+            skid_count <= next_skid_count;
 
-                cur_dst_x   <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
-                src_px_cnt  <= src_px_cnt + 15'd1;
-                src_ack     <= (src_px_cnt != orig_w_m1);
-            end else if (x_scale < 9'd64) begin
-                // Upscaling / Stretch with optional linear interpolation
-                dst_valid   <= dst_in_bounds;
-                dst_x       <= cur_dst_x[10:0];
-                if (smooth_en && prev_opaque && src_opaque) begin
-                    dst_r       <= blend_r[13:6];
-                    dst_g       <= blend_g[13:6];
-                    dst_b       <= blend_b[13:6];
-                    dst_alpha   <= blend_a[13:6];
-                    dst_opaque  <= 1'b1;
-                end else begin
-                    dst_r       <= src_r;
-                    dst_g       <= src_g;
-                    dst_b       <= src_b;
-                    dst_alpha   <= src_alpha;
-                    dst_opaque  <= src_opaque;
-                end
+            // Keep 3-cycle pipeline fed without overflowing 8-entry skid FIFO
+            src_ack <= (next_skid_count <= 4'd2) && (src_px_cnt < orig_w_px);
 
-                cur_dst_x <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
-                q6_accum  <= next_q6;
-                if (q6_accum[20:6] != next_q6[20:6]) begin
-                    // Advance to next source pixel
-                    prev_r      <= src_r;
-                    prev_g      <= src_g;
-                    prev_b      <= src_b;
-                    prev_alpha  <= src_alpha;
-                    prev_opaque <= src_opaque;
+            if (!step_en) begin
+                // Hold dst_valid and outputs while RMW blender finishes
+            end else if (can_consume) begin
+                if (x_scale == 9'd64) begin
+                    // 1:1 Scale Pass-through
+                    dst_valid   <= dst_in_bounds;
+                    dst_x       <= cur_dst_x[10:0];
+                    dst_r       <= cur_r;
+                    dst_g       <= cur_g;
+                    dst_b       <= cur_b;
+                    dst_alpha   <= cur_alpha;
+                    dst_opaque  <= cur_opaque;
+
+                    cur_dst_x   <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
                     src_px_cnt  <= src_px_cnt + 15'd1;
-                    src_ack     <= (src_px_cnt != orig_w_m1);
+                end else if (x_scale < 9'd64) begin
+                    // Upscaling / Stretch with optional linear interpolation
+                    dst_valid   <= dst_in_bounds;
+                    dst_x       <= cur_dst_x[10:0];
+                    if (smooth_en && prev_opaque && cur_opaque) begin
+                        dst_r       <= interp_r[7:0];
+                        dst_g       <= interp_g[7:0];
+                        dst_b       <= interp_b[7:0];
+                        dst_alpha   <= interp_a[7:0];
+                        dst_opaque  <= 1'b1;
+                    end else begin
+                        dst_r       <= cur_r;
+                        dst_g       <= cur_g;
+                        dst_b       <= cur_b;
+                        dst_alpha   <= cur_alpha;
+                        dst_opaque  <= cur_opaque;
+                    end
+
+                    cur_dst_x <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
+                    q6_accum  <= next_q6;
+                    if (q6_accum[20:6] != next_q6[20:6]) begin
+                        prev_r      <= cur_r;
+                        prev_g      <= cur_g;
+                        prev_b      <= cur_b;
+                        prev_alpha  <= cur_alpha;
+                        prev_opaque <= cur_opaque;
+                        src_px_cnt  <= src_px_cnt + 15'd1;
+                    end
                 end else begin
-                    src_ack <= 1'b0; // Repeat current pixel for stretch
+                    // Downscaling / Shrink (x_scale > 64)
+                    src_px_cnt <= src_px_cnt + 15'd1;
+                    if (x_scale == 9'd128) begin
+                        // 2:1 Box-Filter
+                        if (!prev_opaque && cur_opaque) begin
+                            prev_r      <= cur_r;
+                            prev_g      <= cur_g;
+                            prev_b      <= cur_b;
+                            prev_alpha  <= cur_alpha;
+                            prev_opaque <= 1'b1;
+                            dst_valid   <= 1'b0;
+                        end else if (prev_opaque && cur_opaque) begin
+                            dst_valid   <= dst_in_bounds;
+                            dst_x       <= cur_dst_x[10:0];
+                            dst_r       <= box_r[8:1];
+                            dst_g       <= box_g[8:1];
+                            dst_b       <= box_b[8:1];
+                            dst_alpha   <= cur_alpha;
+                            dst_opaque  <= 1'b1;
+                            prev_opaque <= 1'b0;
+                            cur_dst_x   <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
+                        end else begin
+                            dst_valid   <= dst_in_bounds;
+                            dst_x       <= cur_dst_x[10:0];
+                            dst_opaque  <= 1'b0;
+                            cur_dst_x   <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
+                        end
+                    end else begin
+                        // Point-sampled shrink via Q6 accumulator (e.g. x_scale == 256 -> 1/4)
+                        if (src_px_cnt == q6_accum[20:6]) begin
+                            dst_valid   <= dst_in_bounds;
+                            dst_x       <= cur_dst_x[10:0];
+                            dst_r       <= cur_r;
+                            dst_g       <= cur_g;
+                            dst_b       <= cur_b;
+                            dst_alpha   <= cur_alpha;
+                            dst_opaque  <= cur_opaque;
+                            q6_accum    <= next_q6;
+                            cur_dst_x   <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
+                        end else begin
+                            dst_valid   <= 1'b0;
+                        end
+                    end
                 end
             end else begin
-                // Downscaling / Shrink (x_scale > 64)
-                src_px_cnt <= src_px_cnt + 15'd1;
-                src_ack    <= (src_px_cnt != orig_w_m1);
-                if (x_scale == 9'd128) begin
-                    // 2:1 Box-Filter
-                    if (!prev_opaque && src_opaque) begin
-                        prev_r      <= src_r;
-                        prev_g      <= src_g;
-                        prev_b      <= src_b;
-                        prev_alpha  <= src_alpha;
-                        prev_opaque <= 1'b1;
-                        dst_valid   <= 1'b0;
-                    end else if (prev_opaque && src_opaque) begin
-                        dst_valid   <= dst_in_bounds;
-                        dst_x       <= cur_dst_x[10:0];
-                        dst_r       <= box_r[8:1];
-                        dst_g       <= box_g[8:1];
-                        dst_b       <= box_b[8:1];
-                        dst_alpha   <= src_alpha;
-                        dst_opaque  <= 1'b1;
-                        prev_opaque <= 1'b0;
-                        cur_dst_x   <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
-                    end else begin
-                        dst_valid   <= dst_in_bounds;
-                        dst_x       <= cur_dst_x[10:0];
-                        dst_opaque  <= 1'b0;
-                        cur_dst_x   <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
-                    end
-                end else begin
-                    // Point-sampled shrink via Q6 accumulator (e.g. x_scale == 256 -> 1/4)
-                    if (src_px_cnt == q6_accum[20:6]) begin
-                        dst_valid   <= dst_in_bounds;
-                        dst_x       <= cur_dst_x[10:0];
-                        dst_r       <= src_r;
-                        dst_g       <= src_g;
-                        dst_b       <= src_b;
-                        dst_alpha   <= src_alpha;
-                        dst_opaque  <= src_opaque;
-                        q6_accum    <= next_q6;
-                        cur_dst_x   <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
-                    end else begin
-                        dst_valid   <= 1'b0;
-                    end
-                end
+                dst_valid <= 1'b0;
             end
-        end else begin
-            dst_valid <= 1'b0;
-            src_ack   <= 1'b1;
         end
     end
 

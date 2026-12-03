@@ -75,12 +75,12 @@ def run(args, timeout=180):
     return proc.returncode, (proc.stdout or '') + (proc.stderr or '')
 
 
-def probe_flash(cable, device):
+def probe_flash(cable_args, device):
     """Flash-ID abfragen. True, wenn der Flash antwortet."""
-    rc, out = run(['--cable', cable, '--device', device, '--run', '51'], timeout=20)
-    if 'Flash id' in out or 'Flash ID' in out:
+    rc, out = run(cable_args + ['--device', device, '--run', '51'], timeout=20)
+    if 'Flash id' in out or 'Flash ID' in out or 'Detected' in out or '0x0B4018' in out:
         return True, out
-    if rc == 0 and 'Detected' in out:
+    if rc == 0 and '0x0001081B' in out and 'not found' not in out.lower():
         return True, out
     return False, out
 
@@ -89,13 +89,16 @@ def main():
     ap = argparse.ArgumentParser(description='Tang Console 138K flashen, sobald JTAG offen ist')
     ap.add_argument('--fs', required=True, help='Bitstream (.fs)')
     ap.add_argument('--kick', default=None, help='Kickstart (.bin), optional')
-    ap.add_argument('--cable', default='Gowin USB Cable(FT2CH)')
+    ap.add_argument('--cable', default=None)
+    ap.add_argument('--cable-index', type=int, default=4, help='Kabel-Index (Standard 4 = USB Debugger A)')
     ap.add_argument('--device', default='GW5AST-138C')
-    ap.add_argument('--timeout', type=int, default=120)
+    ap.add_argument('--timeout', type=int, default=180)
     ap.add_argument('--interval', type=float, default=0.7)
-    ap.add_argument('--settle', type=float, default=3.0, help='Wartezeit nach JTAG_OK, bevor geschrieben wird')
+    ap.add_argument('--settle', type=float, default=2.0, help='Wartezeit nach JTAG_OK, bevor geschrieben wird')
     ap.add_argument('--tries', type=int, default=2, help='Schreibversuche innerhalb eines JTAG-Fensters')
     args = ap.parse_args()
+
+    cable_args = ['--cable-index', str(args.cable_index)] if args.cable is None else ['--cable', args.cable]
 
     fs = Path(args.fs).resolve()   # programmer_cli braucht einen absoluten Pfad
     if not fs.exists():
@@ -106,7 +109,7 @@ def main():
     deadline = time.time() + args.timeout
     last_note = ''
     while True:
-        ok, out = probe_flash(args.cable, args.device)
+        ok, out = probe_flash(cable_args, args.device)
         if ok:
             ident = [ln.strip() for ln in out.splitlines() if 'Flash' in ln or 'Detected' in ln]
             beep(1200, 120, 1)   # JTAG offen: ein hoher Ton
@@ -130,7 +133,7 @@ def main():
     rc = 1
     for versuch in range(1, args.tries + 1):
         t0 = time.time()
-        rc, out = run(['--cable', args.cable, '--device', args.device,
+        rc, out = run(cable_args + ['--device', args.device,
                        '--run', '53', '--fsFile', str(fs), '--spiaddr', '0x000000'])
         dauer = time.time() - t0
         if 'finished' in out.lower() and rc == 0:
@@ -154,7 +157,7 @@ def main():
             print('[FEHLER] Kickstart nicht gefunden: %s' % rom)
             return 1
         t0 = time.time()
-        rc, out = run(['--cable', args.cable, '--device', args.device,
+        rc, out = run(cable_args + ['--device', args.device,
                        '--run', '55', '--mcuFile', str(rom), '--spiaddr', '0x600000'])
         dauer = time.time() - t0
         if 'finished' in out.lower() and rc == 0:
