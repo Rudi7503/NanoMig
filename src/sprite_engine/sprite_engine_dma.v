@@ -193,7 +193,7 @@ module sprite_engine_dma (
     reg        pat_zero_found;
     reg [3:0]  pat_zero_slot;
     reg [3:0]  pat_active_slot;
-    reg [7:0]  pat_total_words;
+    reg [7:0]  pat_fill_rem;
     reg [7:0]  pat_fill_idx;
     reg [1:0]  pat_cur_burst_m1;
     reg [6:0]  pat_line_off;
@@ -232,6 +232,7 @@ module sprite_engine_dma (
     localparam S_PL_STREAM     = 5'd15;
     localparam S_NEXT_DESC     = 5'd16;
     localparam S_DONE          = 5'd17;
+    localparam S_PAT_COMMIT    = 5'd18;
 
     reg [4:0]  state;
     reg signed [15:0] eval_dy;
@@ -338,7 +339,7 @@ module sprite_engine_dma (
             pat_zero_found         <= 1'b0;
             pat_zero_slot          <= 4'd0;
             pat_active_slot        <= 4'd0;
-            pat_total_words        <= 8'd0;
+            pat_fill_rem           <= 8'd0;
             pat_fill_idx           <= 8'd0;
             pat_cur_burst_m1       <= 2'd0;
             pat_line_off           <= 7'd0;
@@ -555,7 +556,7 @@ module sprite_engine_dma (
                             spr_start_line <= 1'b1;
 
                             if (is_small_sprite) begin
-                                pat_total_words <= small_words_calc[7:0];
+                                pat_fill_rem    <= small_words_calc[7:0];
                                 pat_line_off    <= (eval_rel_y[6:0] * eval_eff_w[6:0]);
                                 pat_scan_idx    <= 4'd0;
                                 pat_free_found  <= 1'b0;
@@ -638,20 +639,17 @@ module sprite_engine_dma (
 
                 S_PAT_FILL_WAIT: begin
                     if (avm_readdatavalid) begin
-                        if (pat_fill_idx < pat_total_words) begin
+                        if (pat_fill_rem != 8'd0) begin
                             pat_bram_we   <= 1'b1;
                             pat_bram_addr <= {pat_active_slot, pat_fill_idx[6:0]};
                             pat_bram_din  <= avm_readdata;
                             pat_fill_idx  <= pat_fill_idx + 8'd1;
+                            pat_fill_rem  <= pat_fill_rem - 8'd1;
                         end
 
                         if (desc_beat_cnt == 2'd3) begin
-                            if ((pat_fill_idx + ((pat_fill_idx < pat_total_words) ? 8'd1 : 8'd0)) >= pat_total_words) begin
-                                pat_tag_ptr[pat_active_slot]   <= d_data_ptr;
-                                pat_tag_valid[pat_active_slot] <= 1'b1;
-                                pat_nru[pat_active_slot]       <= 2'd1;
-                                pat_rd_stage                   <= 2'd0;
-                                state                          <= S_PAT_STREAM;
+                            if (pat_fill_rem <= 8'd1) begin
+                                state <= S_PAT_COMMIT;
                             end else begin
                                 state <= S_PAT_FILL_REQ;
                             end
@@ -659,6 +657,14 @@ module sprite_engine_dma (
                             desc_beat_cnt <= desc_beat_cnt + 2'd1;
                         end
                     end
+                end
+
+                S_PAT_COMMIT: begin
+                    pat_tag_ptr[pat_active_slot]   <= d_data_ptr;
+                    pat_tag_valid[pat_active_slot] <= 1'b1;
+                    pat_nru[pat_active_slot]       <= 2'd1;
+                    pat_rd_stage                   <= 2'd0;
+                    state                          <= S_PAT_STREAM;
                 end
 
                 // --- Stream from Pattern Cache BSRAM (0 RAM Accesses) ---
