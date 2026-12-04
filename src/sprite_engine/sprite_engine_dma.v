@@ -286,9 +286,9 @@ module sprite_engine_dma (
         end
     endfunction
 
-    wire [15:0] small_words_calc = ({9'd0, d_height[6:0]} * {9'd0, d_width_b[6:0]}) << 2;
+    wire [15:0] small_words_calc = ({8'd0, d_height[7:0]} * {8'd0, d_width_b[7:0]}) << 2;
     wire        is_small_sprite  = (d_height != 16'd0) && (d_height[15:8] == 8'd0) &&
-                                   (d_width_b != 8'd0) && !d_width_b[7] &&
+                                   (d_width_b != 8'd0) &&
                                    (small_words_calc <= 16'd128);
 
     assign avm_burstcount = 4'd4;
@@ -530,9 +530,6 @@ module sprite_engine_dma (
                         desc_slot_valid[scan_slot] <= 1'b0;
                         desc_list_end              <= 1'b1;
                         state                      <= S_DONE;
-                    end else if (eval_dy[15]) begin
-                        // Y-sorted early-out: d_y_pos > cur_y (keep valid for later scanlines)
-                        state <= S_DONE;
                     end else if (eval_past_end) begin
                         // Sprite finished vertically: recycle descriptor cache slot
                         desc_slot_valid[scan_slot] <= 1'b0;
