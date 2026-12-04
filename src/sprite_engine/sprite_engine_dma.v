@@ -242,6 +242,9 @@ module sprite_engine_dma (
     reg               eval_vis;
     reg               eval_past_end;
     reg [15:0]        eval_rel_y;
+    reg               eval_small_sprite;
+    reg [7:0]         eval_small_words;
+    reg [14:0]        eval_spr_w_px;
 
     // Latched descriptor fields (Motorola Big-Endian Revision 4: 16 Bytes)
     reg signed [15:0] d_y_pos;
@@ -512,9 +515,12 @@ module sprite_engine_dma (
                             3'd4:    src_y = eval_dy << 2;
                             default: src_y = eval_dy;
                         endcase
-                        eval_past_end <= !eval_dy[15] && (src_y >= d_height);
-                        eval_vis      <= (d_height != 16'd0) && (d_prio != 8'h00) && (d_width_b != 8'd0) && !eval_dy[15] && (src_y < d_height);
-                        eval_rel_y    <= d_ctrl[7] ? (d_height - 16'd1 - src_y) : src_y;
+                        eval_past_end     <= !eval_dy[15] && (src_y >= d_height);
+                        eval_vis          <= (d_height != 16'd0) && (d_prio != 8'h00) && (d_width_b != 8'd0) && !eval_dy[15] && (src_y < d_height);
+                        eval_rel_y        <= d_ctrl[7] ? (d_height - 16'd1 - src_y) : src_y;
+                        eval_small_sprite <= is_small_sprite;
+                        eval_small_words  <= small_words_calc[7:0];
+                        eval_spr_w_px     <= calc_spr_w_px(eval_eff_w, d_fmt[4:0]) << 2;
                     end
                     state <= S_EVAL_DESC;
                 end
@@ -556,12 +562,12 @@ module sprite_engine_dma (
                             endcase
                             spr_smooth     <= d_ctrl[8];
                             spr_h_flip     <= d_ctrl[6];
-                            spr_w_px       <= calc_spr_w_px(eval_eff_w, d_fmt[4:0]) << 2;
+                            spr_w_px       <= eval_spr_w_px;
                             spr_start_line <= 1'b1;
 
-                            if (is_small_sprite) begin
-                                pat_req_words   <= small_words_calc[7:0];
-                                pat_fill_rem    <= small_words_calc[7:0];
+                            if (eval_small_sprite) begin
+                                pat_req_words   <= eval_small_words;
+                                pat_fill_rem    <= eval_small_words;
                                 pat_line_off    <= (eval_rel_y[6:0] * eval_eff_w[6:0]) << 2;
                                 pat_scan_idx    <= 4'd0;
                                 pat_free_found  <= 1'b0;
