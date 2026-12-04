@@ -229,22 +229,6 @@ def unpack_descriptor_raw(data16: bytes) -> SpriteDescriptor:
     )
 
 
-def unpack_64bit_word(w64: int, fmt: int) -> List[Tuple[int, int]]:
-    """Unpacks a self-contained 64-bit word into raw pixel codes (64-bit container mode)."""
-    if fmt not in FORMAT_SEQS_64:
-        return []
-    seq = FORMAT_SEQS_64[fmt]
-    pad_bits = 64 - sum(seq)
-    val = w64 >> pad_bits
-    pixels = []
-    for bw in reversed(seq):
-        mask = (1 << bw) - 1
-        pixels.append((val & mask, bw))
-        val >>= bw
-    pixels.reverse()
-    return pixels
-
-
 def unpack_256bit_burst(w64_list: List[int], fmt: int) -> List[Tuple[int, int]]:
     """
     Unpacks a 256-bit burst container (4x 64-bit Big-Endian words) into raw pixel codes.
@@ -552,16 +536,21 @@ def render_scanline(
             continue
 
         rel_y = (desc.height - 1 - src_y) if desc.v_flip else src_y
-        line_addr = desc.base_addr + ((rel_y * desc.width) << 3)
+        line_addr = desc.base_addr + ((rel_y * desc.width) << 5)
 
-        # Unpack 64-bit words
+        # Unpack bursts
         decoded_line: List[DecodedPixel] = []
         acc_r = acc_g = acc_b = 0
 
-        for w_idx in range(desc.width):
-            word_addr = line_addr + (w_idx << 3)
-            w64 = ram_words64.get(word_addr, 0)
-            for raw_code, bw in unpack_64bit_word(w64, desc.format):
+        for b_idx in range(desc.width):
+            burst_addr = line_addr + (b_idx << 5)
+            w64_list = [
+                ram_words64.get(burst_addr, 0),
+                ram_words64.get(burst_addr + 8, 0),
+                ram_words64.get(burst_addr + 16, 0),
+                ram_words64.get(burst_addr + 24, 0),
+            ]
+            for raw_code, bw in unpack_256bit_burst(w64_list, desc.format):
                 anchor, direct_anchor, direct_rgb, pal_idx, dr, dg, db, a, has_ppa = precompute_ham_stage1(
                     raw_code, bw, desc.format, desc.pal_offset
                 )
