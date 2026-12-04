@@ -171,7 +171,7 @@ module sprite_engine_dma (
     reg        pl_rd_stage;
 
     reg [63:0] pl_bram_dout;
-    wire [8:0] line_words = {eval_eff_w[6:0], 2'b00}; // eval_eff_w is in 256-bit bursts (4 x 64b words)
+    wire [8:0] line_words = {1'b0, eval_eff_w}; // eval_eff_w is in 64-bit words (8 bytes)
     always @(posedge clk) begin
         if (avm_readdatavalid && (state == S_PL_STREAM) && pl_burst_active && (pl_words_fetched < line_words))
             pl_bram[pl_wr_ptr] <= avm_readdata;
@@ -286,7 +286,7 @@ module sprite_engine_dma (
         end
     endfunction
 
-    wire [15:0] small_words_calc = ({8'd0, d_height[7:0]} * {8'd0, d_width_b[7:0]}) << 2;
+    wire [15:0] small_words_calc = {8'd0, d_height[7:0]} * {8'd0, d_width_b[7:0]};
     wire        is_small_sprite  = (d_height != 16'd0) && (d_height[15:8] == 8'd0) &&
                                    (d_width_b != 8'd0) &&
                                    (small_words_calc <= 16'd128);
@@ -520,7 +520,7 @@ module sprite_engine_dma (
                         eval_rel_y        <= d_ctrl[7] ? (d_height - 16'd1 - src_y) : src_y;
                         eval_small_sprite <= is_small_sprite;
                         eval_small_words  <= small_words_calc[7:0];
-                        eval_spr_w_px     <= calc_spr_w_px(eval_eff_w, d_fmt[4:0]) << 2;
+                        eval_spr_w_px     <= calc_spr_w_px(eval_eff_w, d_fmt[4:0]);
                     end
                     state <= S_EVAL_DESC;
                 end
@@ -536,7 +536,7 @@ module sprite_engine_dma (
                         end else begin
                             words_rem          <= line_words;
                             words_done         <= 9'd0;
-                            cur_line_data_addr <= d_data_ptr + ({16'd0, eval_rel_y} * {24'd0, eval_eff_w} * 32);
+                            cur_line_data_addr <= d_data_ptr + ({16'd0, eval_rel_y} * {24'd0, eval_eff_w} * 8);
 
                             sprite_active  <= 1'b1;
                             spr_x          <= d_x_pos;
@@ -559,7 +559,7 @@ module sprite_engine_dma (
                             if (eval_small_sprite) begin
                                 pat_req_words   <= eval_small_words;
                                 pat_fill_rem    <= eval_small_words;
-                                pat_line_off    <= (eval_rel_y[6:0] * eval_eff_w[6:0]) << 2;
+                                pat_line_off    <= eval_rel_y[6:0] * eval_eff_w[6:0];
                                 pat_scan_idx    <= 4'd0;
                                 pat_free_found  <= 1'b0;
                                 pat_zero_found  <= 1'b0;

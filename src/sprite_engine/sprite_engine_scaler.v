@@ -146,7 +146,13 @@ module sprite_engine_scaler (
             skid_rd_ptr   <= 3'd0;
             skid_count    <= 4'd0;
             q6_accum      <= 21'd0;
-            cur_dst_x     <= h_flip ? ($signed({2'b00, orig_w_px}) + $signed({x_pos[15], x_pos}) - 17'sd1) : $signed({x_pos[15], x_pos});
+            cur_dst_x     <= h_flip ? (
+                (x_scale == 9'd16)  ? ($signed({orig_w_px, 2'b00}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
+                (x_scale == 9'd32)  ? ($signed({1'b0, orig_w_px, 1'b0}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
+                (x_scale == 9'd128) ? ($signed({3'b000, orig_w_px[14:1]}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
+                (x_scale == 9'd256) ? ($signed({4'b0000, orig_w_px[14:2]}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
+                                      ($signed({2'b00, orig_w_px}) + $signed({x_pos[15], x_pos}) - 17'sd1)
+            ) : $signed({x_pos[15], x_pos});
             src_px_cnt    <= 15'd0;
             dst_valid     <= 1'b0;
             src_ack       <= (orig_w_px != 15'd0);
