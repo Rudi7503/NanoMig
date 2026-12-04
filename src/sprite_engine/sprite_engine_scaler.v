@@ -117,7 +117,7 @@ module sprite_engine_scaler (
     wire skid_push = src_valid;
     wire [3:0] next_skid_count = skid_count + (skid_push ? 4'd1 : 4'd0) - (skid_pop ? 4'd1 : 4'd0);
     reg  scaler_active;
-    assign busy = scaler_active || dst_valid;
+    assign busy = (skid_count != 4'd0) || dst_valid;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
