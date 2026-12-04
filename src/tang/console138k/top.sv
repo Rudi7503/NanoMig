@@ -1029,7 +1029,9 @@ wire [15:0] diag_write_din;
 wire  [1:0] diag_write_dqm;
 
 sdram #(
-    .CHIP48_BURST(CHIP48_BURST)
+    .CHIP48_BURST(CHIP48_BURST),
+    .ACK_DELAY(0),
+    .SYNC_P2_FAST(1)
 ) sdram (
 	.sd_data    ( IO_sdram_dq   ), // 32 bit bidirectional data bus
 	.sd_addr    ( O_sdram_addr  ), // 11 bit multiplexed address bus
@@ -1154,6 +1156,10 @@ reg        cpu_ack_85      = 1'b0;
 reg [15:0] cpu_dout_85     = 16'd0;
 reg [47:0] cpu_dout48_85   = 48'd0;
 reg        spr_req_done_85 = 1'b0;
+reg [1:0]  spr_cs_cnt = 2'd0;
+reg        spr_pf_valid_85 = 1'b0;
+reg        spr_pf_active_85 = 1'b0;
+reg [22:0] spr_pf_addr_85 = 23'd0;
 reg        spr_ack_85      = 1'b0;
 reg [1:0]  spr_beat_85     = 2'd0;
 reg [15:0] aud_p2_data     = 16'd0;
@@ -1227,6 +1233,10 @@ always @(posedge clk_85m) begin
         spr_ack_85      <= 1'b0;
         spr_beat_85     <= 2'd0;
         spr_burst_85    <= 256'd0;
+        spr_cs_cnt      <= 2'd0;
+        spr_pf_valid_85 <= 1'b0;
+        spr_pf_active_85<= 1'b0;
+        spr_pf_addr_85  <= 23'd0;
         aud_p2_data     <= 16'd0;
         aud_ack_tgl_85  <= 1'b0;
     end else begin
@@ -1242,7 +1252,8 @@ always @(posedge clk_85m) begin
 
         if (!spr_sd_cs) begin
             spr_req_done_85 <= 1'b0;
-            spr_beat_85     <= 2'd0;
+            if (!spr_pf_active_85)
+                spr_beat_85 <= 2'd0;
         end
 
         if (aud_req_s2 != aud_req_s3)
@@ -1260,11 +1271,30 @@ always @(posedge clk_85m) begin
                         p2_ds_85       <= 2'b11;
                         p2_we_85       <= 1'b0;
                     end else if (spr_sd_cs && !spr_req_done_85) begin
-                        p2_state   <= P2_SPR;
-                        p2_cs_85   <= 1'b1;
-                        p2_addr_85 <= spr_mapped_addr + {spr_beat_85, 2'b00};
-                        p2_ds_85   <= 2'b11;
-                        p2_we_85   <= 1'b0;
+                        if (spr_pf_valid_85 && (spr_mapped_addr == spr_pf_addr_85)) begin
+                            spr_ack_85       <= ~spr_ack_85;
+                            spr_req_done_85  <= 1'b1;
+                            spr_pf_valid_85  <= 1'b0;
+                            spr_pf_active_85 <= 1'b1;
+                            spr_pf_addr_85   <= spr_mapped_addr + 23'd16;
+                            spr_beat_85      <= 2'd0;
+                            p2_state         <= P2_SPR;
+                            p2_cs_85         <= 1'b1;
+                            spr_cs_cnt       <= 2'd2;
+                            p2_addr_85       <= spr_mapped_addr + 23'd16;
+                            p2_ds_85         <= 2'b11;
+                            p2_we_85         <= 1'b0;
+                        end else begin
+                            spr_pf_valid_85  <= 1'b0;
+                            spr_pf_active_85 <= 1'b0;
+                            spr_beat_85      <= 2'd0;
+                            p2_state         <= P2_SPR;
+                            p2_cs_85         <= 1'b1;
+                            spr_cs_cnt       <= 2'd2;
+                            p2_addr_85       <= spr_mapped_addr;
+                            p2_ds_85         <= 2'b11;
+                            p2_we_85         <= 1'b0;
+                        end
                     end else if (fastram_sel_s2 && !cpu_req_done_85) begin
                         p2_state   <= P2_CPU;
                         p2_cs_85   <= 1'b1;
@@ -1277,6 +1307,8 @@ always @(posedge clk_85m) begin
 
             P2_CPU: begin
                 if (p2_ack != p2_ack_d) begin
+                    if (p2_we_85)
+                        spr_pf_valid_85 <= 1'b0;
                     cpu_dout_85     <= p2_dout;
                     cpu_dout48_85   <= p2_dout48;
                     cpu_ack_85      <= ~cpu_ack_85;
@@ -1288,6 +1320,11 @@ always @(posedge clk_85m) begin
             end
 
             P2_SPR: begin
+                if (spr_cs_cnt != 2'd0) begin
+                    spr_cs_cnt <= spr_cs_cnt - 2'd1;
+                    if (spr_cs_cnt == 2'd1)
+                        p2_cs_85 <= 1'b0;
+                end
                 if (p2_ack != p2_ack_d) begin
                     case (spr_beat_85)
                         2'd0: spr_burst_85[63:0]    <= {p2_dout, p2_dout48};
@@ -1295,15 +1332,51 @@ always @(posedge clk_85m) begin
                         2'd2: spr_burst_85[191:128] <= {p2_dout, p2_dout48};
                         2'd3: spr_burst_85[255:192] <= {p2_dout, p2_dout48};
                     endcase
-                    if (spr_beat_85 == 2'd3) begin
-                        spr_ack_85      <= ~spr_ack_85;
-                        spr_req_done_85 <= 1'b1;
+                    if (spr_pf_active_85) begin
+                        if (spr_sd_cs && !spr_req_done_85 && (spr_mapped_addr != spr_pf_addr_85)) begin
+                            spr_pf_active_85 <= 1'b0;
+                            spr_beat_85      <= 2'd0;
+                            p2_cs_85         <= 1'b0;
+                            p2_state         <= P2_IDLE;
+                        end else if (spr_beat_85 == 2'd3) begin
+                            if (spr_sd_cs && !spr_req_done_85 && (spr_mapped_addr == spr_pf_addr_85)) begin
+                                spr_ack_85      <= ~spr_ack_85;
+                                spr_req_done_85 <= 1'b1;
+                                spr_pf_addr_85  <= spr_pf_addr_85 + 23'd16;
+                                spr_beat_85     <= 2'd0;
+                                p2_addr_85      <= spr_pf_addr_85 + 23'd16;
+                                p2_cs_85        <= 1'b1;
+                                spr_cs_cnt      <= 2'd2;
+                            end else begin
+                                spr_pf_active_85 <= 1'b0;
+                                spr_pf_valid_85  <= 1'b1;
+                                p2_cs_85         <= 1'b0;
+                                p2_state         <= P2_IDLE;
+                            end
+                        end else begin
+                            spr_beat_85 <= spr_beat_85 + 2'd1;
+                            p2_addr_85  <= spr_pf_addr_85 + {(spr_beat_85 + 2'd1), 2'b00};
+                            p2_cs_85    <= 1'b1;
+                            spr_cs_cnt  <= 2'd2;
+                        end
                     end else begin
-                        spr_beat_85 <= spr_beat_85 + 2'd1;
+                        if (spr_beat_85 == 2'd3) begin
+                            spr_ack_85       <= ~spr_ack_85;
+                            spr_req_done_85  <= 1'b1;
+                            spr_pf_active_85 <= 1'b1;
+                            spr_pf_valid_85  <= 1'b0;
+                            spr_pf_addr_85   <= spr_mapped_addr + 23'd16;
+                            spr_beat_85      <= 2'd0;
+                            p2_addr_85       <= spr_mapped_addr + 23'd16;
+                            p2_cs_85         <= 1'b1;
+                            spr_cs_cnt       <= 2'd2;
+                        end else begin
+                            spr_beat_85 <= spr_beat_85 + 2'd1;
+                            p2_addr_85  <= spr_mapped_addr + {(spr_beat_85 + 2'd1), 2'b00};
+                            p2_cs_85    <= 1'b1;
+                            spr_cs_cnt  <= 2'd2;
+                        end
                     end
-                    p2_cs_85   <= 1'b0;
-                    p2_gap_cnt <= 2'd2;
-                    p2_state   <= P2_GAP;
                 end
             end
 

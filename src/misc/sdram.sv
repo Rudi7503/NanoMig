@@ -52,7 +52,8 @@ module sdram #(
   parameter SYNC_CLOCK_SPEED =  7_080_000,
   parameter CHIP48_BURST = 0,
   parameter SYNC_DELAY = 3,  // delay higher than 4 breaks FX68K build
-  parameter ACK_DELAY = 1
+  parameter ACK_DELAY = 1,
+  parameter SYNC_P2_FAST = 0
 ) (
   input  wire clk,
   input  wire reset_n,  // init signal after FPGA config to initialize RAM
@@ -315,7 +316,7 @@ always @(posedge clk) begin
 
   if (state == STATE_INIT)
     p2_req <= 1'b0;
-  else if (p2_cs_sync[1] && !p2_cs_sync[2])
+  else if (SYNC_P2_FAST ? (p2_cs_sync[0] && !p2_cs_sync[1]) : (p2_cs_sync[1] && !p2_cs_sync[2]))
     p2_req <= 1'b1;
 
   case (state)

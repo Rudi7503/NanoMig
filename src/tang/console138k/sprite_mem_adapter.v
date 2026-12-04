@@ -152,7 +152,6 @@ module sprite_mem_adapter (
 );
 
     localparam IDLE    = 3'd0;
-    localparam ISSUE   = 3'd1;
     localparam WAIT    = 3'd2;
     localparam DELIVER = 3'd3;
 
@@ -184,16 +183,12 @@ module sprite_mem_adapter (
                     avm_waitrequest <= 1'b0;
                     if (avm_read) begin
                         base_word       <= avm_address[23:1];
+                        sd_addr         <= avm_address[23:1];
+                        sd_cs           <= 1'b1;
                         beat            <= 2'd0;
                         avm_waitrequest <= 1'b1;
-                        state           <= ISSUE;
+                        state           <= WAIT;
                     end
-                end
-
-                ISSUE: begin
-                    sd_addr <= base_word;
-                    sd_cs   <= 1'b1;
-                    state   <= WAIT;
                 end
 
                 WAIT: begin
