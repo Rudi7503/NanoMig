@@ -7,7 +7,6 @@
     generic for all cores.
 */
 
-(* syn_hier = "hard" *)
 module sysctrl #(
   parameter AGA = 0,
   parameter [27:0] RESET_TIMEOUT = 28'd84_000_000

@@ -21,7 +21,6 @@
 
 // `define SPR_BRAM_TEST
 
-(* syn_hier = "hard" *)
 module sprite_engine_dma (
     input  wire        clk,
     input  wire        rst_n,

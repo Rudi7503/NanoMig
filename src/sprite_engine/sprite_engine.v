@@ -22,7 +22,6 @@
 
 `timescale 1ns / 1ps
 
-(* syn_hier = "hard" *)
 module sprite_engine (
     // Clocks and reset
     input  wire        clk_render,       // 114.75 MHz Memory/Render Domain

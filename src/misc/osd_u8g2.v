@@ -5,7 +5,6 @@
     one of 128x64 OLED displays and is thus supported by u8g2
   */
 
-(* syn_hier = "hard" *)
 module osd_u8g2 (
   input        clk,
   input        reset,
