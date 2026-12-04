@@ -530,12 +530,6 @@ module sprite_engine_dma (
                         desc_slot_valid[scan_slot] <= 1'b0;
                         desc_list_end              <= 1'b1;
                         state                      <= S_DONE;
-                    end else if (eval_past_end) begin
-                        // Sprite finished vertically: recycle descriptor cache slot
-                        desc_slot_valid[scan_slot] <= 1'b0;
-                        if (scan_slot == desc_head_slot)
-                            desc_head_slot <= desc_head_slot + 8'd1;
-                        state <= S_NEXT_DESC;
                     end else if (eval_vis) begin
                         if (!render_ready) begin
                             state <= S_WAIT_CLEAR;
