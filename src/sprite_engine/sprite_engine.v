@@ -214,6 +214,7 @@ module sprite_engine (
     wire        spr_smooth;
     wire        spr_h_flip;
     wire [14:0] spr_w_px;
+    wire [1:0]  spr_ham_alpha;
     wire        spr_start_line;
 
     wire [63:0] stream_word64;
@@ -221,7 +222,10 @@ module sprite_engine (
     wire        stream_ack;
     wire        line_done;
 
-    wire        pipeline_idle = (fifo_count == 3'd0) && !s0_valid && !dec_in_valid && !dec_out_valid && !scale_busy && (rmw_phase == 3'd0);
+    reg         rmw_s1_valid, rmw_s2_valid, rmw_s3_valid;
+    reg         blend_reg_we;
+    wire        rmw_busy      = rmw_s1_valid || rmw_s2_valid || rmw_s3_valid || blend_reg_we;
+    wire        pipeline_idle = (fifo_count == 3'd0) && !s0_valid && !dec_in_valid && !dec_out_valid && !scale_busy && !rmw_busy;
 
     wire        render_ready;
 
@@ -255,6 +259,7 @@ module sprite_engine (
         .spr_smooth        (spr_smooth),
         .spr_h_flip        (spr_h_flip),
         .spr_w_px          (spr_w_px),
+        .spr_ham_alpha     (spr_ham_alpha),
         .spr_start_line    (spr_start_line),
 
         .stream_word64     (stream_word64),
@@ -274,10 +279,10 @@ module sprite_engine (
     reg [1:0]  fifo_rd_ptr;
     reg [2:0]  fifo_count;
 
-    reg [2:0]  sub_px_cnt;
+    (* syn_maxfan = 4 *) reg [2:0]  sub_px_cnt;
     reg [6:0]  word_px_rem;
 
-    function [6:0] get_word64_px_unp(input [4:0] fmt);
+    function [6:0] get_word64_px_unp(input [4:0] fmt, input [1:0] ham_alpha);
         case (fmt)
             5'd0:    get_word64_px_unp = 7'd64; // CLUT01
             5'd1:    get_word64_px_unp = 7'd32; // CLUT02
@@ -287,18 +292,40 @@ module sprite_engine (
             5'd5:    get_word64_px_unp = 7'd10; // CLUT06
             5'd6:    get_word64_px_unp = 7'd9;  // CLUT07
             5'd7:    get_word64_px_unp = 7'd8;  // CLUT08
-            5'd8:    get_word64_px_unp = 7'd16; // HAM04
-            5'd9:    get_word64_px_unp = 7'd16; // HAM06
-            5'd10:   get_word64_px_unp = 7'd8;  // HAM08
-            5'd11:   get_word64_px_unp = 7'd8;  // HAM12 12_686
-            5'd12:   get_word64_px_unp = 7'd10; // HAM12 12_5555
-            5'd13:   get_word64_px_unp = 7'd5;  // HAM16 12x4
-            5'd14:   get_word64_px_unp = 7'd4;  // HAM16 Direct
+            5'd8: case (ham_alpha)              // HAM04
+                2'd1:    get_word64_px_unp = 7'd10;
+                2'd2:    get_word64_px_unp = 7'd9;
+                2'd3:    get_word64_px_unp = 7'd8;
+                default: get_word64_px_unp = 7'd16;
+            endcase
+            5'd9: case (ham_alpha)              // HAM06
+                2'd1:    get_word64_px_unp = 7'd10;
+                2'd2,
+                2'd3:    get_word64_px_unp = 7'd8;
+                default: get_word64_px_unp = 7'd16;
+            endcase
+            5'd10, 5'd11,
+            5'd18, 5'd19: case (ham_alpha)      // HAM08 / HAM12_686 / D
+                2'd1:    get_word64_px_unp = 7'd6;
+                2'd2,
+                2'd3:    get_word64_px_unp = 7'd5;
+                default: get_word64_px_unp = 7'd8;
+            endcase
+            5'd12, 5'd17: case (ham_alpha)      // HAM12_5555 / 5D
+                2'd1:    get_word64_px_unp = 7'd7;
+                2'd2:    get_word64_px_unp = 7'd6;
+                2'd3:    get_word64_px_unp = 7'd5;
+                default: get_word64_px_unp = 7'd10;
+            endcase
+            5'd13: case (ham_alpha)             // HAM16_12x4
+                2'd1,
+                2'd2:    get_word64_px_unp = 7'd4;
+                2'd3:    get_word64_px_unp = 7'd3;
+                default: get_word64_px_unp = 7'd5;
+            endcase
+            5'd14:   get_word64_px_unp = (ham_alpha == 2'd0) ? 7'd4 : 7'd3; // HAM16 Direct
             5'd15:   get_word64_px_unp = 7'd4;  // RGB16 Direct
             5'd16:   get_word64_px_unp = 7'd2;  // ARGB32
-            5'd17:   get_word64_px_unp = 7'd10; // HAM12 12_5555_DELTA
-            5'd18:   get_word64_px_unp = 7'd8;  // HAM12 12_686_DELTA
-            5'd19:   get_word64_px_unp = 7'd8;  // HAM08_DELTA
             default: get_word64_px_unp = 7'd8;
         endcase
     endfunction
@@ -308,11 +335,15 @@ module sprite_engine (
     reg        s0_valid;
     reg [5:0]  s0_bw;
     reg [31:0] s0_raw_code;
+    reg [1:0]  s0_alpha_mode;
+    reg [3:0]  s0_alpha_raw;
 
     reg        dec_in_valid;
     reg [30:0] dec_ham31;
     reg [7:0]  dec_in_alpha;
     reg        dec_in_opaque;
+    reg [1:0]  dec_in_alpha_mode;
+    reg [3:0]  dec_in_alpha_raw;
     wire       scale_src_ack;
 
     function signed [9:0] ham_scale_s10;
@@ -403,21 +434,30 @@ module sprite_engine (
     wire fifo_pop    = (word_px_rem == 7'd0) && (fifo_count > 3'd0);
     wire shift_pixel = (word_px_rem > 7'd0) && scale_src_ack;
 
+    wire is_ham_fmt = (spr_fmt >= 5'd8 && spr_fmt <= 5'd14) || (spr_fmt >= 5'd17 && spr_fmt <= 5'd19);
+    wire [1:0] eff_ham_alpha = is_ham_fmt ? spr_ham_alpha : 2'd0;
+    wire [2:0] ham_alpha_bit_cnt = (eff_ham_alpha == 2'd1) ? 3'd2 :
+                                   (eff_ham_alpha == 2'd2) ? 3'd3 :
+                                   (eff_ham_alpha == 2'd3) ? 3'd4 : 3'd0;
+    wire [63:0] shreg_ham = (eff_ham_alpha == 2'd1) ? (shreg_data << 2) :
+                            (eff_ham_alpha == 2'd2) ? (shreg_data << 3) :
+                            (eff_ham_alpha == 2'd3) ? (shreg_data << 4) : shreg_data;
+
     reg [31:0] raw_code_comb;
     always @(*) begin
         case (dec_bw)
-            6'd1:  raw_code_comb = {31'd0, shreg_data[63]};
-            6'd2:  raw_code_comb = {30'd0, shreg_data[63:62]};
-            6'd3:  raw_code_comb = {29'd0, shreg_data[63:61]};
-            6'd4:  raw_code_comb = {28'd0, shreg_data[63:60]};
-            6'd5:  raw_code_comb = {27'd0, shreg_data[63:59]};
-            6'd6:  raw_code_comb = {26'd0, shreg_data[63:58]};
-            6'd7:  raw_code_comb = {25'd0, shreg_data[63:57]};
-            6'd8:  raw_code_comb = {24'd0, shreg_data[63:56]};
-            6'd12: raw_code_comb = {20'd0, shreg_data[63:52]};
-            6'd16: raw_code_comb = {16'd0, shreg_data[63:48]};
-            6'd32: raw_code_comb = shreg_data[63:32];
-            default: raw_code_comb = {24'd0, shreg_data[63:56]};
+            6'd1:  raw_code_comb = {31'd0, shreg_ham[63]};
+            6'd2:  raw_code_comb = {30'd0, shreg_ham[63:62]};
+            6'd3:  raw_code_comb = {29'd0, shreg_ham[63:61]};
+            6'd4:  raw_code_comb = {28'd0, shreg_ham[63:60]};
+            6'd5:  raw_code_comb = {27'd0, shreg_ham[63:59]};
+            6'd6:  raw_code_comb = {26'd0, shreg_ham[63:58]};
+            6'd7:  raw_code_comb = {25'd0, shreg_ham[63:57]};
+            6'd8:  raw_code_comb = {24'd0, shreg_ham[63:56]};
+            6'd12: raw_code_comb = {20'd0, shreg_ham[63:52]};
+            6'd16: raw_code_comb = {16'd0, shreg_ham[63:48]};
+            6'd32: raw_code_comb = shreg_ham[63:32];
+            default: raw_code_comb = {24'd0, shreg_ham[63:56]};
         endcase
     end
 
@@ -433,12 +473,16 @@ module sprite_engine (
             sub_px_cnt    <= 3'd0;
             word_px_rem   <= 7'd0;
             s0_valid      <= 1'b0;
-            s0_bw         <= 6'd8;
-            s0_raw_code   <= 32'd0;
-            dec_in_valid  <= 1'b0;
-            dec_ham31     <= 31'd0;
-            dec_in_alpha  <= 8'd0;
-            dec_in_opaque <= 1'b0;
+            s0_bw             <= 6'd8;
+            s0_raw_code       <= 32'd0;
+            s0_alpha_mode     <= 2'd0;
+            s0_alpha_raw      <= 4'd0;
+            dec_in_valid      <= 1'b0;
+            dec_ham31         <= 31'd0;
+            dec_in_alpha      <= 8'd0;
+            dec_in_opaque     <= 1'b0;
+            dec_in_alpha_mode <= 2'd0;
+            dec_in_alpha_raw  <= 4'd0;
         end else if (spr_start_line) begin
             fifo_wr_ptr   <= 2'd0;
             fifo_rd_ptr   <= 2'd0;
@@ -446,13 +490,17 @@ module sprite_engine (
             shreg_data    <= 64'd0;
             sub_px_cnt    <= 3'd0;
             word_px_rem   <= 7'd0;
-            s0_valid      <= 1'b0;
-            s0_bw         <= 6'd8;
-            s0_raw_code   <= 32'd0;
-            dec_in_valid  <= 1'b0;
-            dec_ham31     <= 31'd0;
-            dec_in_alpha  <= 8'd0;
-            dec_in_opaque <= 1'b0;
+            s0_valid          <= 1'b0;
+            s0_bw             <= 6'd8;
+            s0_raw_code       <= 32'd0;
+            s0_alpha_mode     <= 2'd0;
+            s0_alpha_raw      <= 4'd0;
+            dec_in_valid      <= 1'b0;
+            dec_ham31         <= 31'd0;
+            dec_in_alpha      <= 8'd0;
+            dec_in_opaque     <= 1'b0;
+            dec_in_alpha_mode <= 2'd0;
+            dec_in_alpha_raw  <= 4'd0;
         end else begin
             s0_valid     <= 1'b0;
             dec_in_valid <= 1'b0;
@@ -473,15 +521,17 @@ module sprite_engine (
             if (fifo_pop) begin
                 // Load next self-contained 64-bit container (discards any trailing pad bits)
                 shreg_data  <= burst_fifo[fifo_rd_ptr];
-                word_px_rem <= get_word64_px_unp(spr_fmt);
+                word_px_rem <= get_word64_px_unp(spr_fmt, spr_ham_alpha);
                 sub_px_cnt  <= 3'd0;
                 fifo_rd_ptr <= fifo_rd_ptr + 2'd1;
             end else if (shift_pixel) begin
-                s0_raw_code <= raw_code_comb;
-                s0_bw       <= dec_bw;
-                s0_valid    <= 1'b1;
-                shreg_data  <= shreg_data << dec_bw;
-                word_px_rem <= word_px_rem - 7'd1;
+                s0_raw_code   <= raw_code_comb;
+                s0_bw         <= dec_bw;
+                s0_alpha_mode <= eff_ham_alpha;
+                s0_alpha_raw  <= shreg_data[63:60];
+                s0_valid      <= 1'b1;
+                shreg_data    <= shreg_data << ({1'b0, dec_bw} + {4'd0, ham_alpha_bit_cnt});
+                word_px_rem   <= word_px_rem - 7'd1;
                 case (spr_fmt)
                     5'd9:         sub_px_cnt <= (sub_px_cnt == 3'd3) ? 3'd0 : (sub_px_cnt + 3'd1);
                     5'd11, 5'd18: sub_px_cnt <= (sub_px_cnt == 3'd3) ? 3'd0 : (sub_px_cnt + 3'd1);
@@ -493,8 +543,10 @@ module sprite_engine (
 
             // Stage 1: Pack all formats + Palette into universal HAM25 ({bit24, RGB24/3x8b-Delta})
             if (s0_valid) begin
-                dec_in_valid <= 1'b1;
-                if (s0_raw_code == 32'h0) begin
+                dec_in_valid      <= 1'b1;
+                dec_in_alpha_mode <= s0_alpha_mode;
+                dec_in_alpha_raw  <= s0_alpha_raw;
+                if ((s0_alpha_mode == 2'd0) && (s0_raw_code == 32'h0)) begin
                     dec_ham31     <= {1'b1, 6'd0, 24'h000000};
                     dec_in_alpha  <= 8'h00;
                     dec_in_opaque <= 1'b0;
@@ -796,8 +848,10 @@ module sprite_engine (
         .in_valid   (dec_in_valid),
         .clr_acc    (spr_start_line),
         .ham31      (dec_ham31),
-        .in_alpha   (dec_in_alpha),
-        .in_opaque  (dec_in_opaque),
+        .in_alpha      (dec_in_alpha),
+        .in_opaque     (dec_in_opaque),
+        .in_alpha_mode (dec_in_alpha_mode),
+        .in_alpha_raw  (dec_in_alpha_raw),
 
         .out_valid  (dec_out_valid),
         .out_r      (dec_r),
@@ -807,163 +861,228 @@ module sprite_engine (
         .out_opaque (dec_opaque)
     );
 
-    // 5-Cycle Read-Modify-Write Pipeline for Blend Modes (breaks DOA -> diff -> DSP -> DIA at 85.6 MHz)
+    // 4-Stage Streaming 1-Pixel/Clock RMW Pipeline for Blend Modes (85.59 MHz)
+    // Stage 0: BRAM Port B Read + Same-X Hazard Check (only stalls on Shrink same-X collisions)
+    // Stage 1: Capture BRAM/Forwarding old pixel
+    // Stage 2: DSP 9x9 Multiply + Add
+    // Stage 3: Finalize blend mux + clamp
+    // Stage 4: Direct BRAM Port A Write (blend_reg_*)
     wire is_blend = (spr_blend_mode != 2'b00);
-    reg [2:0]  rmw_phase;
-    reg [23:0] old_rgb_r;
-    reg [7:0]  old_prio_r;
+
+    reg [10:0] rmw_s1_x, rmw_s2_x, rmw_s3_x, blend_reg_x;
+    reg [7:0]  rmw_s1_r, rmw_s1_g, rmw_s1_b, rmw_s1_alpha, rmw_s1_prio;
+    reg [1:0]  rmw_s1_blend;
+    reg [7:0]  rmw_s2_r, rmw_s2_g, rmw_s2_b, rmw_s2_alpha, rmw_s2_prio;
+    reg [1:0]  rmw_s2_blend;
+    reg [7:0]  rmw_s3_r, rmw_s3_g, rmw_s3_b, rmw_s3_alpha, rmw_s3_prio;
+    reg [1:0]  rmw_s3_blend;
+
+    reg [23:0] old_rgb_r, rmw_s3_old_rgb;
+    reg [7:0]  old_prio_r, rmw_s3_old_prio;
     reg signed [16:0] blend_prod_r_r, blend_prod_g_r, blend_prod_b_r;
     reg [8:0]  blend_add_r_r, blend_add_g_r, blend_add_b_r;
-    reg        blend_reg_we;
     reg [7:0]  blend_reg_prio;
     reg [23:0] blend_reg_rgb;
 
-    wire [7:0] old_r_w = old_rgb_r[23:16];
-    wire [7:0] old_g_w = old_rgb_r[15:8];
-    wire [7:0] old_b_w = old_rgb_r[7:0];
+    wire hazard_stall = is_blend && scale_dst_valid && scale_dst_opaque &&
+                        ((rmw_s1_valid && (rmw_s1_x == scale_dst_x)) ||
+                         (rmw_s2_valid && (rmw_s2_x == scale_dst_x)));
+    wire rmw_s0_push  = is_blend && scale_dst_valid && scale_dst_opaque && !hazard_stall;
 
-    wire [7:0] blend_sub_r_w = (old_prio_r == 8'h00) ? 8'h00 : old_r_w;
-    wire [7:0] blend_sub_g_w = (old_prio_r == 8'h00) ? 8'h00 : old_g_w;
-    wire [7:0] blend_sub_b_w = (old_prio_r == 8'h00) ? 8'h00 : old_b_w;
+    // Stage 2 combinational (uses rmw_s2_* and old_rgb_r/old_prio_r)
+    wire [7:0] s2_old_r_w = old_rgb_r[23:16];
+    wire [7:0] s2_old_g_w = old_rgb_r[15:8];
+    wire [7:0] s2_old_b_w = old_rgb_r[7:0];
 
-    wire signed [8:0] diff_r_w = $signed({1'b0, scale_dst_r}) - $signed({1'b0, blend_sub_r_w});
-    wire signed [8:0] diff_g_w = $signed({1'b0, scale_dst_g}) - $signed({1'b0, blend_sub_g_w});
-    wire signed [8:0] diff_b_w = $signed({1'b0, scale_dst_b}) - $signed({1'b0, blend_sub_b_w});
+    wire [7:0] s2_blend_sub_r_w = (old_prio_r == 8'h00) ? 8'h00 : s2_old_r_w;
+    wire [7:0] s2_blend_sub_g_w = (old_prio_r == 8'h00) ? 8'h00 : s2_old_g_w;
+    wire [7:0] s2_blend_sub_b_w = (old_prio_r == 8'h00) ? 8'h00 : s2_old_b_w;
 
-    wire signed [16:0] prod_r_w = diff_r_w * $signed({1'b0, scale_dst_alpha});
-    wire signed [16:0] prod_g_w = diff_g_w * $signed({1'b0, scale_dst_alpha});
-    wire signed [16:0] prod_b_w = diff_b_w * $signed({1'b0, scale_dst_alpha});
+    wire signed [8:0] diff_r_w = $signed({1'b0, rmw_s2_r}) - $signed({1'b0, s2_blend_sub_r_w});
+    wire signed [8:0] diff_g_w = $signed({1'b0, rmw_s2_g}) - $signed({1'b0, s2_blend_sub_g_w});
+    wire signed [8:0] diff_b_w = $signed({1'b0, rmw_s2_b}) - $signed({1'b0, s2_blend_sub_b_w});
 
-    wire [8:0] add_r_w = {1'b0, scale_dst_r} + {1'b0, old_r_w};
-    wire [8:0] add_g_w = {1'b0, scale_dst_g} + {1'b0, old_g_w};
-    wire [8:0] add_b_w = {1'b0, scale_dst_b} + {1'b0, old_b_w};
+    wire signed [16:0] prod_r_w = diff_r_w * $signed({1'b0, rmw_s2_alpha});
+    wire signed [16:0] prod_g_w = diff_g_w * $signed({1'b0, rmw_s2_alpha});
+    wire signed [16:0] prod_b_w = diff_b_w * $signed({1'b0, rmw_s2_alpha});
 
-    wire [8:0] alpha_dest_r_w = $signed({1'b0, blend_sub_r_w}) + (blend_prod_r_r >>> 8);
-    wire [8:0] alpha_dest_g_w = $signed({1'b0, blend_sub_g_w}) + (blend_prod_g_r >>> 8);
-    wire [8:0] alpha_dest_b_w = $signed({1'b0, blend_sub_b_w}) + (blend_prod_b_r >>> 8);
+    wire [8:0] add_r_w = {1'b0, rmw_s2_r} + {1'b0, s2_old_r_w};
+    wire [8:0] add_g_w = {1'b0, rmw_s2_g} + {1'b0, s2_old_g_w};
+    wire [8:0] add_b_w = {1'b0, rmw_s2_b} + {1'b0, s2_old_b_w};
+
+    // Stage 3 combinational (uses rmw_s3_*, rmw_s3_old_*, blend_prod_*_r, blend_add_*_r)
+    wire [7:0] s3_old_r_w = rmw_s3_old_rgb[23:16];
+    wire [7:0] s3_old_g_w = rmw_s3_old_rgb[15:8];
+    wire [7:0] s3_old_b_w = rmw_s3_old_rgb[7:0];
+
+    wire [7:0] s3_blend_sub_r_w = (rmw_s3_old_prio == 8'h00) ? 8'h00 : s3_old_r_w;
+    wire [7:0] s3_blend_sub_g_w = (rmw_s3_old_prio == 8'h00) ? 8'h00 : s3_old_g_w;
+    wire [7:0] s3_blend_sub_b_w = (rmw_s3_old_prio == 8'h00) ? 8'h00 : s3_old_b_w;
+
+    wire [8:0] alpha_dest_r_w = $signed({1'b0, s3_blend_sub_r_w}) + (blend_prod_r_r >>> 8);
+    wire [8:0] alpha_dest_g_w = $signed({1'b0, s3_blend_sub_g_w}) + (blend_prod_g_r >>> 8);
+    wire [8:0] alpha_dest_b_w = $signed({1'b0, s3_blend_sub_b_w}) + (blend_prod_b_r >>> 8);
 
     reg        blend_comb_we;
     reg [7:0]  blend_comb_prio;
     reg [7:0]  blend_comb_r, blend_comb_g, blend_comb_b;
 
     always @(*) begin
-        if (!scale_dst_opaque) begin
-            blend_comb_we   = 1'b0;
-            blend_comb_prio = 8'h00;
-            blend_comb_r    = 8'h00;
-            blend_comb_g    = 8'h00;
-            blend_comb_b    = 8'h00;
-        end else begin
-            case (spr_blend_mode)
-                2'b00: begin
+        case (rmw_s3_blend)
+            2'b00: begin
+                blend_comb_we   = 1'b1;
+                blend_comb_prio = rmw_s3_prio;
+                blend_comb_r    = rmw_s3_r;
+                blend_comb_g    = rmw_s3_g;
+                blend_comb_b    = rmw_s3_b;
+            end
+            2'b01: begin
+                blend_comb_we   = 1'b1;
+                blend_comb_prio = (rmw_s3_old_prio != 8'h00) ? ((rmw_s3_prio > rmw_s3_old_prio) ? rmw_s3_prio : rmw_s3_old_prio) : rmw_s3_prio;
+                if (rmw_s3_old_prio == 8'h00) begin
+                    blend_comb_r = rmw_s3_r;
+                    blend_comb_g = rmw_s3_g;
+                    blend_comb_b = rmw_s3_b;
+                end else begin
+                    blend_comb_r = blend_add_r_r[8] ? 8'hFF : blend_add_r_r[7:0];
+                    blend_comb_g = blend_add_g_r[8] ? 8'hFF : blend_add_g_r[7:0];
+                    blend_comb_b = blend_add_b_r[8] ? 8'hFF : blend_add_b_r[7:0];
+                end
+            end
+            2'b10: begin
+                blend_comb_we   = 1'b1;
+                blend_comb_prio = (rmw_s3_old_prio != 8'h00) ? ((rmw_s3_prio > rmw_s3_old_prio) ? rmw_s3_prio : rmw_s3_old_prio) : rmw_s3_prio;
+                if (rmw_s3_old_prio == 8'h00) begin
+                    blend_comb_r = rmw_s3_r;
+                    blend_comb_g = rmw_s3_g;
+                    blend_comb_b = rmw_s3_b;
+                end else begin
+                    blend_comb_r = blend_add_r_r[8:1];
+                    blend_comb_g = blend_add_g_r[8:1];
+                    blend_comb_b = blend_add_b_r[8:1];
+                end
+            end
+            2'b11: begin
+                if (rmw_s3_alpha == 8'h00) begin
+                    blend_comb_we   = 1'b0;
+                    blend_comb_prio = rmw_s3_old_prio;
+                    blend_comb_r    = s3_old_r_w;
+                    blend_comb_g    = s3_old_g_w;
+                    blend_comb_b    = s3_old_b_w;
+                end else if (rmw_s3_alpha == 8'hFF) begin
                     blend_comb_we   = 1'b1;
-                    blend_comb_prio = spr_prio;
-                    blend_comb_r    = scale_dst_r;
-                    blend_comb_g    = scale_dst_g;
-                    blend_comb_b    = scale_dst_b;
-                end
-                2'b01: begin
+                    blend_comb_prio = (rmw_s3_prio > rmw_s3_old_prio) ? rmw_s3_prio : rmw_s3_old_prio;
+                    blend_comb_r    = rmw_s3_r;
+                    blend_comb_g    = rmw_s3_g;
+                    blend_comb_b    = rmw_s3_b;
+                end else begin
                     blend_comb_we   = 1'b1;
-                    blend_comb_prio = (old_prio_r != 8'h00) ? ((spr_prio > old_prio_r) ? spr_prio : old_prio_r) : spr_prio;
-                    if (old_prio_r == 8'h00) begin
-                        blend_comb_r = scale_dst_r;
-                        blend_comb_g = scale_dst_g;
-                        blend_comb_b = scale_dst_b;
-                    end else begin
-                        blend_comb_r = blend_add_r_r[8] ? 8'hFF : blend_add_r_r[7:0];
-                        blend_comb_g = blend_add_g_r[8] ? 8'hFF : blend_add_g_r[7:0];
-                        blend_comb_b = blend_add_b_r[8] ? 8'hFF : blend_add_b_r[7:0];
-                    end
+                    blend_comb_prio = (rmw_s3_old_prio == 8'h00) ? rmw_s3_prio : ((rmw_s3_prio > rmw_s3_old_prio) ? rmw_s3_prio : rmw_s3_old_prio);
+                    blend_comb_r    = alpha_dest_r_w[8] ? 8'h00 : alpha_dest_r_w[7:0];
+                    blend_comb_g    = alpha_dest_g_w[8] ? 8'h00 : alpha_dest_g_w[7:0];
+                    blend_comb_b    = alpha_dest_b_w[8] ? 8'h00 : alpha_dest_b_w[7:0];
                 end
-                2'b10: begin
-                    blend_comb_we   = 1'b1;
-                    blend_comb_prio = (old_prio_r != 8'h00) ? ((spr_prio > old_prio_r) ? spr_prio : old_prio_r) : spr_prio;
-                    if (old_prio_r == 8'h00) begin
-                        blend_comb_r = scale_dst_r;
-                        blend_comb_g = scale_dst_g;
-                        blend_comb_b = scale_dst_b;
-                    end else begin
-                        blend_comb_r = blend_add_r_r[8:1];
-                        blend_comb_g = blend_add_g_r[8:1];
-                        blend_comb_b = blend_add_b_r[8:1];
-                    end
-                end
-                2'b11: begin
-                    if (scale_dst_alpha == 8'h00) begin
-                        blend_comb_we   = 1'b0;
-                        blend_comb_prio = old_prio_r;
-                        blend_comb_r    = old_r_w;
-                        blend_comb_g    = old_g_w;
-                        blend_comb_b    = old_b_w;
-                    end else if (scale_dst_alpha == 8'hFF) begin
-                        blend_comb_we   = 1'b1;
-                        blend_comb_prio = (spr_prio > old_prio_r) ? spr_prio : old_prio_r;
-                        blend_comb_r    = scale_dst_r;
-                        blend_comb_g    = scale_dst_g;
-                        blend_comb_b    = scale_dst_b;
-                    end else begin
-                        blend_comb_we   = 1'b1;
-                        blend_comb_prio = (old_prio_r == 8'h00) ? spr_prio : ((spr_prio > old_prio_r) ? spr_prio : old_prio_r);
-                        blend_comb_r    = alpha_dest_r_w[8] ? 8'h00 : alpha_dest_r_w[7:0];
-                        blend_comb_g    = alpha_dest_g_w[8] ? 8'h00 : alpha_dest_g_w[7:0];
-                        blend_comb_b    = alpha_dest_b_w[8] ? 8'h00 : alpha_dest_b_w[7:0];
-                    end
-                end
-            endcase
-        end
+            end
+        endcase
     end
 
     always @(posedge clk_render or negedge rst_n) begin
         if (!rst_n) begin
-            rmw_phase        <= 3'd0;
+            rmw_s1_valid     <= 1'b0;
+            rmw_s2_valid     <= 1'b0;
+            rmw_s3_valid     <= 1'b0;
+            blend_reg_we     <= 1'b0;
+            rmw_s1_x         <= 11'd0;
+            rmw_s1_r         <= 8'd0;
+            rmw_s1_g         <= 8'd0;
+            rmw_s1_b         <= 8'd0;
+            rmw_s1_alpha     <= 8'd0;
+            rmw_s1_prio      <= 8'd0;
+            rmw_s1_blend     <= 2'd0;
+            rmw_s2_x         <= 11'd0;
+            rmw_s2_r         <= 8'd0;
+            rmw_s2_g         <= 8'd0;
+            rmw_s2_b         <= 8'd0;
+            rmw_s2_alpha     <= 8'd0;
+            rmw_s2_prio      <= 8'd0;
+            rmw_s2_blend     <= 2'd0;
+            rmw_s3_x         <= 11'd0;
+            rmw_s3_r         <= 8'd0;
+            rmw_s3_g         <= 8'd0;
+            rmw_s3_b         <= 8'd0;
+            rmw_s3_alpha     <= 8'd0;
+            rmw_s3_prio      <= 8'd0;
+            rmw_s3_blend     <= 2'd0;
             old_rgb_r        <= 24'h000000;
             old_prio_r       <= 8'h00;
+            rmw_s3_old_rgb   <= 24'h000000;
+            rmw_s3_old_prio  <= 8'h00;
             blend_prod_r_r   <= 17'sd0;
             blend_prod_g_r   <= 17'sd0;
             blend_prod_b_r   <= 17'sd0;
             blend_add_r_r    <= 9'd0;
             blend_add_g_r    <= 9'd0;
             blend_add_b_r    <= 9'd0;
-            blend_reg_we     <= 1'b0;
+            blend_reg_x      <= 11'd0;
             blend_reg_prio   <= 8'h00;
             blend_reg_rgb    <= 24'h000000;
-        end else if (spr_start_line) begin
-            rmw_phase    <= 3'd0;
-            blend_reg_we <= 1'b0;
-        end else if (is_blend && scale_dst_valid) begin
-            case (rmw_phase)
-                3'd0: rmw_phase <= 3'd1;
-                3'd1: begin
-                    old_rgb_r  <= eff_old_rgb;
-                    old_prio_r <= eff_old_prio;
-                    rmw_phase  <= 3'd2;
-                end
-                3'd2: begin
-                    blend_prod_r_r   <= prod_r_w;
-                    blend_prod_g_r   <= prod_g_w;
-                    blend_prod_b_r   <= prod_b_w;
-                    blend_add_r_r    <= add_r_w;
-                    blend_add_g_r    <= add_g_w;
-                    blend_add_b_r    <= add_b_w;
-                    rmw_phase        <= 3'd3;
-                end
-                3'd3: begin
-                    blend_reg_we   <= blend_comb_we;
-                    blend_reg_prio <= blend_comb_prio;
-                    blend_reg_rgb  <= {blend_comb_r, blend_comb_g, blend_comb_b};
-                    rmw_phase      <= 3'd4;
-                end
-                default: rmw_phase <= 3'd0;
-            endcase
         end else begin
-            rmw_phase    <= 3'd0;
-            blend_reg_we <= 1'b0;
+            // Stage 0 -> Stage 1
+            rmw_s1_valid <= rmw_s0_push;
+            if (rmw_s0_push) begin
+                rmw_s1_x     <= scale_dst_x;
+                rmw_s1_r     <= scale_dst_r;
+                rmw_s1_g     <= scale_dst_g;
+                rmw_s1_b     <= scale_dst_b;
+                rmw_s1_alpha <= scale_dst_alpha;
+                rmw_s1_prio  <= spr_prio;
+                rmw_s1_blend <= spr_blend_mode;
+            end
+
+            // Stage 1 -> Stage 2 (latch BRAM/Forwarding old pixel)
+            rmw_s2_valid <= rmw_s1_valid;
+            if (rmw_s1_valid) begin
+                old_rgb_r    <= eff_old_rgb;
+                old_prio_r   <= eff_old_prio;
+                rmw_s2_x     <= rmw_s1_x;
+                rmw_s2_r     <= rmw_s1_r;
+                rmw_s2_g     <= rmw_s1_g;
+                rmw_s2_b     <= rmw_s1_b;
+                rmw_s2_alpha <= rmw_s1_alpha;
+                rmw_s2_prio  <= rmw_s1_prio;
+                rmw_s2_blend <= rmw_s1_blend;
+            end
+
+            // Stage 2 -> Stage 3 (DSP multiply + add)
+            rmw_s3_valid <= rmw_s2_valid;
+            if (rmw_s2_valid) begin
+                blend_prod_r_r  <= prod_r_w;
+                blend_prod_g_r  <= prod_g_w;
+                blend_prod_b_r  <= prod_b_w;
+                blend_add_r_r   <= add_r_w;
+                blend_add_g_r   <= add_g_w;
+                blend_add_b_r   <= add_b_w;
+                rmw_s3_x        <= rmw_s2_x;
+                rmw_s3_r        <= rmw_s2_r;
+                rmw_s3_g        <= rmw_s2_g;
+                rmw_s3_b        <= rmw_s2_b;
+                rmw_s3_alpha    <= rmw_s2_alpha;
+                rmw_s3_prio     <= rmw_s2_prio;
+                rmw_s3_blend    <= rmw_s2_blend;
+                rmw_s3_old_rgb  <= old_rgb_r;
+                rmw_s3_old_prio <= old_prio_r;
+            end
+
+            // Stage 3 -> Stage 4 (register writeback)
+            blend_reg_we   <= rmw_s3_valid && blend_comb_we;
+            blend_reg_x    <= rmw_s3_x;
+            blend_reg_prio <= blend_comb_prio;
+            blend_reg_rgb  <= {blend_comb_r, blend_comb_g, blend_comb_b};
         end
     end
 
-    wire scale_step_en = !is_blend || (rmw_phase == 3'd4) || !scale_dst_valid;
-    wire render_wr_en  = is_blend ? (scale_dst_valid && (rmw_phase == 3'd4) && blend_reg_we)
-                                  : (scale_dst_valid && scale_dst_opaque);
+    wire scale_step_en = !is_blend || !hazard_stall;
+    wire render_wr_en  = is_blend ? blend_reg_we : (scale_dst_valid && scale_dst_opaque);
 
     // ----------------------------------------------------------------
     // Submodule 4: Q6 Hardware Scaler
@@ -1042,7 +1161,7 @@ module sprite_engine (
         .clip_xmax       (clip_xmax),
 
         .wr_en           (render_wr_en),
-        .wr_x            (scale_dst_x),
+        .wr_x            (is_blend ? blend_reg_x    : scale_dst_x),
         .wr_prio         (is_blend ? blend_reg_prio : spr_prio),
         .wr_rgb          (is_blend ? blend_reg_rgb  : {scale_dst_r, scale_dst_g, scale_dst_b}),
 

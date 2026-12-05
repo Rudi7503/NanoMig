@@ -25,6 +25,8 @@ module sprite_engine_decoder (
     input  wire [30:0] ham31,
     input  wire [7:0]  in_alpha,
     input  wire        in_opaque,
+    input  wire [1:0]  in_alpha_mode, // 00=pass 8b, 01=2b, 10=3b, 11=4b HAM-Alpha
+    input  wire [3:0]  in_alpha_raw,  // MSB-aligned raw alpha bits (2/3/4b),
 
     // Decoded pixel output
     output reg         out_valid,
@@ -58,6 +60,29 @@ module sprite_engine_decoder (
     wire [7:0] next_g = ham31[30] ? ham31[15:8]  : clamp_add(acc_g, $signed(ham31[19:10]));
     wire [7:0] next_b = ham31[30] ? ham31[7:0]   : clamp_add(acc_b, $signed(ham31[9:0]));
 
+    reg [7:0] eff_alpha;
+    reg       eff_opaque;
+    always @(*) begin
+        case (in_alpha_mode)
+            2'b01: begin // 2-bit alpha (0, 85, 170, 255)
+                eff_alpha  = {4{in_alpha_raw[3:2]}};
+                eff_opaque = (in_alpha_raw[3:2] != 2'd0);
+            end
+            2'b10: begin // 3-bit alpha (0, 36, 73, 109, 146, 182, 219, 255)
+                eff_alpha  = {in_alpha_raw[3:1], in_alpha_raw[3:1], in_alpha_raw[3:2]};
+                eff_opaque = (in_alpha_raw[3:1] != 3'd0);
+            end
+            2'b11: begin // 4-bit alpha (0, 17, 34, ..., 255)
+                eff_alpha  = {in_alpha_raw, in_alpha_raw};
+                eff_opaque = (in_alpha_raw != 4'd0);
+            end
+            default: begin // 00: Pass-through
+                eff_alpha  = in_alpha;
+                eff_opaque = in_opaque;
+            end
+        endcase
+    end
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             acc_r      <= 8'd0;
@@ -83,8 +108,8 @@ module sprite_engine_decoder (
             out_r      <= next_r;
             out_g      <= next_g;
             out_b      <= next_b;
-            out_alpha  <= in_alpha;
-            out_opaque <= in_opaque;
+            out_alpha  <= eff_alpha;
+            out_opaque <= eff_opaque;
         end else begin
             out_valid  <= 1'b0;
         end

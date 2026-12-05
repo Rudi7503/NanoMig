@@ -132,43 +132,49 @@ module sprite_engine_linebuf (
     wire       pb_clear_we = prefetch_active && (pb_phase == 1'b1);
 
     // ----------------------------------------------------------------
-    // 1-Cycle Write-Forwarding Bypass Logic (clk_render)
+    // 2-Stage Store-to-Load Write-Forwarding Bypass Logic (clk_render)
     // ----------------------------------------------------------------
     reg        last_wr_valid;
     reg [10:0] last_wr_x;
     reg [7:0]  last_wr_prio;
     reg [23:0] last_wr_rgb;
+    reg [10:0] rd_render_x_d1;
 
     always @(posedge clk_render or negedge rst_n) begin
         if (!rst_n) begin
-            last_wr_valid <= 1'b0;
-            last_wr_x     <= 11'd0;
-            last_wr_prio  <= 8'h00;
-            last_wr_rgb   <= 24'h000000;
-        end else if (swap_edge_85) begin
-            last_wr_valid <= 1'b0;
-        end else if (wr_en) begin
-            last_wr_valid <= 1'b1;
-            last_wr_x     <= wr_x;
-            last_wr_prio  <= wr_prio;
-            last_wr_rgb   <= wr_rgb;
+            last_wr_valid  <= 1'b0;
+            last_wr_x      <= 11'd0;
+            last_wr_prio   <= 8'h00;
+            last_wr_rgb    <= 24'h000000;
+            rd_render_x_d1 <= 11'd0;
+        end else begin
+            rd_render_x_d1 <= rd_render_x;
+            if (swap_edge_85) begin
+                last_wr_valid <= 1'b0;
+            end else if (wr_en) begin
+                last_wr_valid <= 1'b1;
+                last_wr_x     <= wr_x;
+                last_wr_prio  <= wr_prio;
+                last_wr_rgb   <= wr_rgb;
+            end
         end
     end
 
-    // Raw BRAM outputs (both ports on clk_render!)
+    // Raw BRAM outputs (Port B reads active render buffer when !init_clearing)
     wire [31:0] ram0_render_q, ram0_vid_q;
     wire [31:0] ram1_render_q, ram1_vid_q;
 
-    wire [31:0] ram_render_q = (buf_sel == 1'b0) ? ram0_render_q : ram1_render_q;
-    wire [31:0] ram_vid_q    = (buf_sel == 1'b0) ? ram1_vid_q    : ram0_vid_q;
+    wire [31:0] ram_render_q = (buf_sel == 1'b0) ? ram0_vid_q : ram1_vid_q;
+    wire [31:0] ram_vid_q    = (buf_sel == 1'b0) ? ram1_vid_q : ram0_vid_q;
 
     wire [7:0]  ram_old_prio = ram_render_q[31:24];
     wire [23:0] ram_old_rgb  = ram_render_q[23:0];
 
-    // Bypass mux
-    wire forward_match = last_wr_valid && (rd_render_x == last_wr_x);
-    assign eff_old_prio = forward_match ? last_wr_prio : ram_old_prio;
-    assign eff_old_rgb  = forward_match ? last_wr_rgb  : ram_old_rgb;
+    // Bypass mux: active write (Stage 4 -> Stage 1) > previous write > BRAM Port B
+    wire wr_forward_match = wr_en && (rd_render_x_d1 == wr_x);
+    wire forward_match    = last_wr_valid && (rd_render_x_d1 == last_wr_x);
+    assign eff_old_prio = wr_forward_match ? wr_prio : (forward_match ? last_wr_prio : ram_old_prio);
+    assign eff_old_rgb  = wr_forward_match ? wr_rgb  : (forward_match ? last_wr_rgb  : ram_old_rgb);
 
     always @(posedge clk_render or negedge rst_n) begin
         if (!rst_n) begin
@@ -211,12 +217,13 @@ module sprite_engine_linebuf (
 
     // ----------------------------------------------------------------
     // Dual-Port RAM 0 (2048 x 32, Single-Clock clk_render)
+    // Port A = Write-Only (Render), Port B = Read (Render) or Prefetch/Clear (Display)
     // ----------------------------------------------------------------
     wire        ram0_render_we   = (buf_sel == 1'b0) && wr_en;
-    wire [10:0] ram0_render_addr = wr_en ? wr_x : rd_render_x;
+    wire [10:0] ram0_render_addr = wr_x;
     wire [31:0] ram0_render_d    = {wr_prio, wr_rgb};
     wire        ram0_vid_we      = init_clearing || ((buf_sel == 1'b1) && pb_clear_we);
-    wire [10:0] pb_addr          = init_clearing ? init_col : prefetch_col;
+    wire [10:0] ram0_pb_addr     = init_clearing ? init_col : ((buf_sel == 1'b0) ? rd_render_x : prefetch_col);
 
     sprite_linebuf_dpram #(
         .DATA_WIDTH(32),
@@ -230,18 +237,20 @@ module sprite_engine_linebuf (
 
         .clk_b (clk_render),
         .we_b  (ram0_vid_we),
-        .addr_b(pb_addr),
+        .addr_b(ram0_pb_addr),
         .data_b(32'h00000000),
         .q_b   (ram0_vid_q)
     );
 
     // ----------------------------------------------------------------
     // Dual-Port RAM 1 (2048 x 32, Single-Clock clk_render)
+    // Port A = Write-Only (Render), Port B = Read (Render) or Prefetch/Clear (Display)
     // ----------------------------------------------------------------
     wire        ram1_render_we   = (buf_sel == 1'b1) && wr_en;
-    wire [10:0] ram1_render_addr = wr_en ? wr_x : rd_render_x;
+    wire [10:0] ram1_render_addr = wr_x;
     wire [31:0] ram1_render_d    = {wr_prio, wr_rgb};
     wire        ram1_vid_we      = init_clearing || ((buf_sel == 1'b0) && pb_clear_we);
+    wire [10:0] ram1_pb_addr     = init_clearing ? init_col : ((buf_sel == 1'b1) ? rd_render_x : prefetch_col);
 
     sprite_linebuf_dpram #(
         .DATA_WIDTH(32),
@@ -255,7 +264,7 @@ module sprite_engine_linebuf (
 
         .clk_b (clk_render),
         .we_b  (ram1_vid_we),
-        .addr_b(pb_addr),
+        .addr_b(ram1_pb_addr),
         .data_b(32'h00000000),
         .q_b   (ram1_vid_q)
     );
