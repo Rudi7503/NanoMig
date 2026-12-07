@@ -1,33 +1,28 @@
 import struct
 import sys
 
-sys.path.insert(0, r"d:\programmier_ordner\FPGA\NanoMig\mister\tests\sprite_engine")
-import sprite_ref_model as ref
-
 WORD64_PX = {
     0: 64, 1: 32, 2: 21, 3: 16, 4: 12, 5: 10, 6: 9, 7: 8,
-    8: 16, 9: 16, 10: 8, 11: 8, 12: 10, 13: 5, 14: 4,
-    15: 4, 16: 2, 17: 10, 18: 8, 19: 8,
+    8: 4, 9: 2,
+    16: 16, 17: 16, 18: 14, 19: 14, 20: 12, 21: 12, 22: 10, 23: 10,
+    24: 8, 25: 8, 26: 5, 27: 4,
+    32: 10, 33: 8, 34: 8, 35: 8, 36: 6, 37: 4, 38: 4,
 }
 
-WORD64_PX_HAM_ALPHA = {
-    8:  {0: 16, 2: 10, 3: 9, 4: 8},
-    9:  {0: 16, 2: 10, 3: 8, 4: 8},
-    10: {0:  8, 2:  6, 3: 5, 4: 5},
-    11: {0:  8, 2:  6, 3: 5, 4: 5},
-    12: {0: 10, 2:  7, 3: 6, 4: 5},
-    13: {0:  5, 2:  4, 3: 4, 4: 3},
-    14: {0:  4, 2:  3, 3: 3, 4: 3},
-    17: {0: 10, 2:  7, 3: 6, 4: 5},
-    18: {0:  8, 2:  6, 3: 5, 4: 5},
-    19: {0:  8, 2:  6, 3: 5, 4: 5},
+HAM_ALPHA_BITS = {
+    32: 2,
+    33: 3,
+    34: 4,
+    35: 4,
+    36: 4,
+    37: 4,
+    38: 4,
 }
 
 
-def get_word64_px(fmt: int, ham_alpha_bits: int = 0) -> int:
-    if ham_alpha_bits in (2, 3, 4) and fmt in WORD64_PX_HAM_ALPHA:
-        return WORD64_PX_HAM_ALPHA[fmt][ham_alpha_bits]
+def get_word64_px(fmt: int) -> int:
     return WORD64_PX[fmt]
+
 
 TWO_LEVELS = (-2, -1, 1, 2)
 
@@ -56,7 +51,6 @@ def pack_bits_msb_64(items) -> bytes:
 def order_palette_farthest(raw_colors):
     """Order 255 RGB tuples via farthest-point sampling so every prefix 1..N spans the gamut."""
     rem = list(raw_colors)
-    # Pick brightest color for slot 1 (great for CLUT1 foreground!)
     best_i = max(range(len(rem)), key=lambda i: rem[i][0] * 30 + rem[i][1] * 59 + rem[i][2] * 11)
     ordered = [(0, 0, 0), rem.pop(best_i)]
     min_d = [
@@ -149,17 +143,181 @@ def _enc_anc12(r, g, b):
 def _enc_anc16_555(r, g, b):
     r5, g5, b5 = r >> 3, g >> 3, b >> 3
     code = (r5 << 10) | (g5 << 5) | b5
-    if code == 0:
-        code = 0x0421
-        r5 = g5 = b5 = 1
     return code, r5 << 3, g5 << 3, b5 << 3
 
 
-def encode_row_64(row_rgb, fmt, pal, luts=None, alpha_row=None, ham_alpha_bits=0):
-    """Encode one row of (r, g, b) tuples into self-contained 64-bit containers."""
+def _enc_ham16_554x2(r, g, b, ar, ag, ab, allow_delta=True):
+    """Encode 16-bit HAM16: Bit 15=0 -> RGB555 anchor; Bit 15=1 -> 5-5-4x2 turbo delta."""
+    anc_code, ar_a, ag_a, ab_a = _enc_anc16_555(r, g, b)
+    best_err = abs(r - ar_a) + abs(g - ag_a) + abs(b - ab_a)
+    best_code = anc_code
+    best_rgb = (ar_a, ag_a, ab_a)
+    if allow_delta:
+        for turbo, mult in ((0, 4), (1, 16)):
+            dr = max(-16, min(15, round((r - ar) / mult)))
+            dg = max(-16, min(15, round((g - ag) / mult)))
+            db = max(-8, min(7, round((b - ab) / (mult * 2))))
+            nr = clamp8(ar + dr * mult)
+            ng = clamp8(ag + dg * mult)
+            nb_ = clamp8(ab + db * mult * 2)
+            e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
+            if e < best_err:
+                best_err = e
+                best_code = 0x8000 | (turbo << 14) | ((dr & 0x1F) << 9) | ((dg & 0x1F) << 4) | (db & 0xF)
+                best_rgb = (nr, ng, nb_)
+    return best_code, best_rgb[0], best_rgb[1], best_rgb[2]
+
+
+def _enc_ham_sub(bw, r, g, b, ar, ag, ab, get_clut, pal, is_first_px, pure_delta=False):
+    """Encode one HAM03/04/05/06/08/12 pixel following HAM-DATEIFORMAT.md."""
+    if bw == 3:
+        best_c, best_err, best_rgb = 0, 999999, (ar, ag, ab)
+        for c in range(0, 4):
+            pr, pg, pb = pal[c]
+            e = abs(r - pr) + abs(g - pg) + abs(b - pb)
+            if e < best_err:
+                best_err, best_c, best_rgb = e, c, (pr, pg, pb)
+        if not is_first_px:
+            for c in range(4, 8):
+                dr = 8 if (c & 2) else -8
+                dg = 8 if (c & 1) else -8
+                nr, ng, nb_ = clamp8(ar + dr), clamp8(ag + dg), clamp8(ab + dr)
+                e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
+                if e < best_err:
+                    best_err, best_c, best_rgb = e, c, (nr, ng, nb_)
+        return best_c, best_rgb[0], best_rgb[1], best_rgb[2]
+
+    if bw == 4:
+        idx = get_clut(r, g, b, 8)
+        pr, pg, pb = pal[idx]
+        best_c, best_err, best_rgb = idx, abs(r - pr) + abs(g - pg) + abs(b - pb), (pr, pg, pb)
+        if not is_first_px:
+            sr, nr = _best_1bit_delta(ar, r, 8)
+            sg, ng = _best_1bit_delta(ag, g, 8)
+            sb, nb_ = _best_1bit_delta(ab, b, 8)
+            e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
+            if e < best_err:
+                best_c = 0x8 | (sr << 2) | (sg << 1) | sb
+                best_rgb = (nr, ng, nb_)
+        return best_c, best_rgb[0], best_rgb[1], best_rgb[2]
+
+    if bw == 5:
+        idx = get_clut(r, g, b, 16)
+        pr, pg, pb = pal[idx]
+        best_c, best_err, best_rgb = idx, abs(r - pr) + abs(g - pg) + abs(b - pb), (pr, pg, pb)
+        if not is_first_px:
+            for turbo, mult in ((0, 4), (1, 16)):
+                sr, nr = _best_1bit_delta(ar, r, mult)
+                sg, ng = _best_1bit_delta(ag, g, mult)
+                sb, nb_ = _best_1bit_delta(ab, b, mult)
+                e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
+                if e < best_err:
+                    best_err = e
+                    best_c = 0x10 | (turbo << 3) | (sr << 2) | (sg << 1) | sb
+                    best_rgb = (nr, ng, nb_)
+        return best_c, best_rgb[0], best_rgb[1], best_rgb[2]
+
+    if bw == 6:
+        if pure_delta:
+            best_c, best_err, best_rgb = 0, 999999, (ar, ag, ab)
+            for tm, mult in ((0, 1), (1, 4), (2, 8), (3, 16)):
+                sr, nr = _best_1bit_delta(ar, r, mult)
+                sg, ng = _best_two_delta(ag, g, mult)
+                sb, nb_ = _best_1bit_delta(ab, b, mult)
+                e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
+                if e < best_err:
+                    best_err = e
+                    best_c = (tm << 4) | (sr << 3) | (sg << 1) | sb
+                    best_rgb = (nr, ng, nb_)
+            return best_c, best_rgb[0], best_rgb[1], best_rgb[2]
+        idx = get_clut(r, g, b, 32)
+        pr, pg, pb = pal[idx]
+        best_c, best_err, best_rgb = idx, abs(r - pr) + abs(g - pg) + abs(b - pb), (pr, pg, pb)
+        if not is_first_px:
+            for turbo, mult in ((0, 4), (1, 16)):
+                sr, nr = _best_1bit_delta(ar, r, mult)
+                sg, ng = _best_two_delta(ag, g, mult)
+                sb, nb_ = _best_1bit_delta(ab, b, mult)
+                e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
+                if e < best_err:
+                    best_err = e
+                    best_c = 0x20 | (turbo << 4) | (sr << 3) | (sg << 1) | sb
+                    best_rgb = (nr, ng, nb_)
+        return best_c, best_rgb[0], best_rgb[1], best_rgb[2]
+
+    if bw == 8:
+        if pure_delta:
+            best_c, best_err, best_rgb = 0, 999999, (ar, ag, ab)
+            for tm, mult in ((0, 1), (1, 4), (2, 8), (3, 16)):
+                sr, nr = _best_two_delta(ar, r, mult)
+                sg, ng = _best_two_delta(ag, g, mult)
+                sb, nb_ = _best_two_delta(ab, b, mult)
+                e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
+                if e < best_err:
+                    best_err = e
+                    best_c = (tm << 6) | (sr << 4) | (sg << 2) | sb
+                    best_rgb = (nr, ng, nb_)
+            return best_c, best_rgb[0], best_rgb[1], best_rgb[2]
+        idx = get_clut(r, g, b, 128)
+        pr, pg, pb = pal[idx]
+        best_c, best_err, best_rgb = idx, abs(r - pr) + abs(g - pg) + abs(b - pb), (pr, pg, pb)
+        if not is_first_px:
+            for turbo, mult in ((0, 4), (1, 16)):
+                sr, nr = _best_two_delta(ar, r, mult)
+                sg, ng = _best_two_delta(ag, g, mult)
+                sb, nb_ = _best_two_delta(ab, b, mult)
+                e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
+                if e < best_err:
+                    best_err = e
+                    best_c = 0x80 | (turbo << 6) | (sr << 4) | (sg << 2) | sb
+                    best_rgb = (nr, ng, nb_)
+        return best_c, best_rgb[0], best_rgb[1], best_rgb[2]
+
+    # bw == 12
+    anc_c, ar_a, ag_a, ab_a = _enc_anc12(r, g, b)
+    best_c, best_err, best_rgb = anc_c, abs(r - ar_a) + abs(g - ag_a) + abs(b - ab_a), (ar_a, ag_a, ab_a)
+    if (not pure_delta) and (not is_first_px):
+        for turbo, mult in ((0, 4), (1, 16)):
+            dr = max(-4, min(3, round((r - ar) / mult)))
+            dg = max(-8, min(7, round((g - ag) / mult)))
+            db = max(-4, min(3, round((b - ab) / mult)))
+            nr, ng, nb_ = clamp8(ar + dr * mult), clamp8(ag + dg * mult), clamp8(ab + db * mult)
+            e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
+            if e < best_err:
+                best_err = e
+                best_c = 0x800 | (turbo << 10) | ((dr & 0x7) << 7) | ((dg & 0xF) << 3) | (db & 0x7)
+                best_rgb = (nr, ng, nb_)
+    return best_c, best_rgb[0], best_rgb[1], best_rgb[2]
+
+
+HAM_SEQ = {
+    16: (5, 3),
+    17: (6, 3, 4, 3),
+    18: (5, 4, 5, 4, 5, 4, 5),
+    19: (6, 4, 5, 4, 5, 4, 4),
+    20: (6, 5, 5),
+    21: (6, 4, 6, 5, 6, 5),
+    22: (8, 5, 8, 6, 5),
+    23: (8, 6, 6, 6, 6),
+    24: (8,),
+    25: (12, 6, 8, 6),
+    26: (16, 12, 12, 12, 12),
+    27: (16,),
+    32: (6, 3, 5, 3, 5),
+    33: (6, 4),
+    34: (6, 3, 4, 3),
+    35: (5, 3),
+    36: (8, 6, 6),
+    37: (12,),
+    38: (16, 8),
+}
+
+
+def encode_row_64(row_rgb, fmt, pal, luts=None, alpha_row=None):
+    """Encode one row of (r, g, b) tuples into self-contained 64-bit containers (fmt 0..38)."""
     w = len(row_rgb)
-    eff_ha = ham_alpha_bits if (ham_alpha_bits in (2, 3, 4) and fmt in WORD64_PX_HAM_ALPHA) else 0
-    wpx = get_word64_px(fmt, eff_ha)
+    eff_ha = HAM_ALPHA_BITS.get(fmt, 0)
+    wpx = get_word64_px(fmt)
     nw = (w + wpx - 1) // wpx
 
     def get_clut(r, g, b, max_slots):
@@ -167,7 +325,6 @@ def encode_row_64(row_rgb, fmt, pal, luts=None, alpha_row=None, ham_alpha_bits=0
             return luts[max_slots][((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)]
         return nearest_clut_slow(r, g, b, pal, max_slots)
 
-    # First encode all w pixels into (code, bw)
     items = []
     ar = ag = ab = 0
 
@@ -181,258 +338,31 @@ def encode_row_64(row_rgb, fmt, pal, luts=None, alpha_row=None, ham_alpha_bits=0
             else:
                 idx = get_clut(r, g, b, max_c)
             items.append((idx, bpp))
-
-    elif fmt == 8:  # HAM04
-        for x, (r, g, b) in enumerate(row_rgb):
-            if (x & 7) == 0:
-                idx = get_clut(r, g, b, 8)
-                pr, pg, pb = pal[idx]
-                err_anc = abs(r - pr) + abs(g - pg) + abs(b - pb)
-            else:
-                err_anc = 999999
-            sr, nr = _best_1bit_delta(ar, r, 8)
-            sg, ng = _best_1bit_delta(ag, g, 8)
-            sb, nb_ = _best_1bit_delta(ab, b, 8)
-            err_d = abs(r - nr) + abs(g - ng) + abs(b - nb_)
-            if x == 0 or err_anc < err_d:
-                idx = get_clut(r, g, b, 8)
-                ar, ag, ab = pal[idx]
-                items.append((idx, 4))
-            else:
-                ar, ag, ab = nr, ng, nb_
-                items.append((0x8 | (sr << 2) | (sg << 1) | sb, 4))
-
-    elif fmt == 9:  # HAM06: [6, 3, 4, 3]
-        seq = (6, 3, 4, 3)
-        for x, (r, g, b) in enumerate(row_rgb):
-            lx = x % wpx
-            bw = seq[lx & 3]
-            if bw == 6:
-                idx = get_clut(r, g, b, 32)
-                pr, pg, pb = pal[idx]
-                err_anc = abs(r - pr) + abs(g - pg) + abs(b - pb)
-                # Try mult=4 and mult=16
-                best_c = 0x20
-                best_err = 999999
-                best_rgb = (ar, ag, ab)
-                for turbo, mult in ((0, 4), (1, 16)):
-                    sr, nr = _best_1bit_delta(ar, r, mult)
-                    sg, ng = _best_two_delta(ag, g, mult)
-                    sb, nb_ = _best_1bit_delta(ab, b, mult)
-                    e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
-                    if e < best_err:
-                        best_err = e
-                        best_c = 0x20 | (turbo << 4) | (sr << 3) | (sg << 1) | sb
-                        best_rgb = (nr, ng, nb_)
-                if x == 0 or err_anc <= best_err:
-                    ar, ag, ab = pr, pg, pb
-                    items.append((idx, 6))
-                else:
-                    ar, ag, ab = best_rgb
-                    items.append((best_c, 6))
-            elif bw == 3:
-                best_c, best_err, best_rgb = 1, 999999, (ar, ag, ab)
-                for c in range(1, 4):  # palette anchor 1..3
-                    pr, pg, pb = pal[c]
-                    e = abs(r - pr) + abs(g - pg) + abs(b - pb)
-                    if e < best_err:
-                        best_err, best_c, best_rgb = e, c, (pr, pg, pb)
-                for c in range(4, 8):  # delta (msb=1)
-                    dr = 8 if (c & 2) else -8
-                    dg = 8 if (c & 1) else -8
-                    nr, ng, nb_ = clamp8(ar + dr), clamp8(ag + dg), clamp8(ab + dr)
-                    e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
-                    if e < best_err:
-                        best_err, best_c, best_rgb = e, c, (nr, ng, nb_)
-                ar, ag, ab = best_rgb
-                items.append((best_c, 3))
-            else:  # bw == 4
-                best_c, best_err, best_rgb = 1, 999999, (ar, ag, ab)
-                for c in range(1, 8):  # palette anchor 1..7
-                    pr, pg, pb = pal[c]
-                    e = abs(r - pr) + abs(g - pg) + abs(b - pb)
-                    if e < best_err:
-                        best_err, best_c, best_rgb = e, c, (pr, pg, pb)
-                for c in range(8, 16):  # delta (msb=1)
-                    nr = clamp8(ar + (8 if (c & 4) else -8))
-                    ng = clamp8(ag + (8 if (c & 2) else -8))
-                    nb_ = clamp8(ab + (8 if (c & 1) else -8))
-                    e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
-                    if e < best_err:
-                        best_err, best_c, best_rgb = e, c, (nr, ng, nb_)
-                ar, ag, ab = best_rgb
-                items.append((best_c, 4))
-
-    elif fmt == 10:  # HAM08
-        for x, (r, g, b) in enumerate(row_rgb):
-            idx = get_clut(r, g, b, 128)
-            pr, pg, pb = pal[idx]
-            err_anc = abs(r - pr) + abs(g - pg) + abs(b - pb)
-            best_c, best_err, best_rgb = 0x80, 999999, (ar, ag, ab)
-            for turbo, mult in ((0, 4), (1, 16)):
-                sr, nr = _best_two_delta(ar, r, mult)
-                sg, ng = _best_two_delta(ag, g, mult)
-                sb, nb_ = _best_two_delta(ab, b, mult)
-                e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
-                if e < best_err:
-                    best_err = e
-                    best_c = 0x80 | (turbo << 6) | (sr << 4) | (sg << 2) | sb
-                    best_rgb = (nr, ng, nb_)
-            if x == 0 or err_anc < best_err:
-                ar, ag, ab = pr, pg, pb
-                items.append((idx, 8))
-            else:
-                ar, ag, ab = best_rgb
-                items.append((best_c, 8))
-
-    elif fmt in (11, 18):  # HAM12_686 / HAM12_686D: [12, 6, 8, 6]
-        seq = (12, 6, 8, 6)
-        for x, (r, g, b) in enumerate(row_rgb):
-            lx = x % wpx
-            bw = seq[lx & 3]
-            if bw == 12:
-                code, ar, ag, ab = _enc_anc12(r, g, b)
-                items.append((code, 12))
-            elif bw == 6:
-                if fmt == 11:
-                    best_c, best_err, best_rgb = 1, 999999, (ar, ag, ab)
-                    for turbo, mult in ((0, 4), (1, 16)):
-                        sr, nr = _best_1bit_delta(ar, r, mult)
-                        sg, ng = _best_two_delta(ag, g, mult)
-                        sb, nb_ = _best_1bit_delta(ab, b, mult)
-                        c = 0x20 | (turbo << 4) | (sr << 3) | (sg << 1) | sb
-                        e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
-                        if e < best_err:
-                            best_err, best_c, best_rgb = e, c, (nr, ng, nb_)
-                    ar, ag, ab = best_rgb
-                    items.append((best_c, 6))
-                else:
-                    best_c, best_err, best_rgb = 1, 999999, (ar, ag, ab)
-                    for tm, mult in ((0, 1), (1, 4), (2, 8), (3, 16)):
-                        sr, nr = _best_1bit_delta(ar, r, mult)
-                        sg, ng = _best_two_delta(ag, g, mult)
-                        sb, nb_ = _best_1bit_delta(ab, b, mult)
-                        c = (tm << 4) | (sr << 3) | (sg << 1) | sb
-                        if c == 0:
-                            continue
-                        e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
-                        if e < best_err:
-                            best_err, best_c, best_rgb = e, c, (nr, ng, nb_)
-                    ar, ag, ab = best_rgb
-                    items.append((best_c, 6))
-            else:  # bw == 8
-                if fmt == 11:
-                    best_c, best_err, best_rgb = 0x80, 999999, (ar, ag, ab)
-                    for turbo, mult in ((0, 4), (1, 16)):
-                        sr, nr = _best_two_delta(ar, r, mult)
-                        sg, ng = _best_two_delta(ag, g, mult)
-                        sb, nb_ = _best_two_delta(ab, b, mult)
-                        c = 0x80 | (turbo << 6) | (sr << 4) | (sg << 2) | sb
-                        e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
-                        if e < best_err:
-                            best_err, best_c, best_rgb = e, c, (nr, ng, nb_)
-                    ar, ag, ab = best_rgb
-                    items.append((best_c, 8))
-                else:
-                    best_c, best_err, best_rgb = 1, 999999, (ar, ag, ab)
-                    for tm, mult in ((0, 1), (1, 4), (2, 8), (3, 16)):
-                        sr, nr = _best_two_delta(ar, r, mult)
-                        sg, ng = _best_two_delta(ag, g, mult)
-                        sb, nb_ = _best_two_delta(ab, b, mult)
-                        c = (tm << 6) | (sr << 4) | (sg << 2) | sb
-                        if c == 0:
-                            continue
-                        e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
-                        if e < best_err:
-                            best_err, best_c, best_rgb = e, c, (nr, ng, nb_)
-                    ar, ag, ab = best_rgb
-                    items.append((best_c, 8))
-
-    elif fmt in (12, 17):  # HAM12_5555 / HAM12_5D: [12, 5, 5, 5, 5]
-        for x, (r, g, b) in enumerate(row_rgb):
-            lx = x % wpx
-            if (lx % 5) == 0:
-                code, ar, ag, ab = _enc_anc12(r, g, b)
-                items.append((code, 12))
-            else:
-                best_c, best_err, best_rgb = 1, 999999, (ar, ag, ab)
-                if fmt == 12:
-                    for turbo, mult in ((0, 4), (1, 16)):
-                        sr, nr = _best_1bit_delta(ar, r, mult)
-                        sg, ng = _best_1bit_delta(ag, g, mult)
-                        sb, nb_ = _best_1bit_delta(ab, b, mult)
-                        c = 0x10 | (turbo << 3) | (sr << 2) | (sg << 1) | sb
-                        e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
-                        if e < best_err:
-                            best_err, best_c, best_rgb = e, c, (nr, ng, nb_)
-                else:
-                    for turbo, mult in ((0, 4), (1, 16)):
-                        sr, nr = _best_1bit_delta(ar, r, mult)
-                        sg, ng = _best_two_delta(ag, g, mult)
-                        sb, nb_ = _best_1bit_delta(ab, b, mult)
-                        c = (turbo << 4) | (sr << 3) | (sg << 1) | sb
-                        if c == 0:
-                            continue
-                        e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
-                        if e < best_err:
-                            best_err, best_c, best_rgb = e, c, (nr, ng, nb_)
-                ar, ag, ab = best_rgb
-                items.append((best_c, 5))
-
-    elif fmt == 13:  # HAM16_12x4: [16, 12, 12, 12, 12]
-        for x, (r, g, b) in enumerate(row_rgb):
-            lx = x % wpx
-            if (lx % 5) == 0:
-                code, ar, ag, ab = _enc_anc16_555(r, g, b)
-                items.append((code, 16))
-            else:
-                best_c, best_err, best_rgb = 0x800, 999999, (ar, ag, ab)
-                for turbo, mult in ((0, 4), (1, 16)):
-                    dr = max(-4, min(3, round((r - ar) / mult)))
-                    dg = max(-8, min(7, round((g - ag) / mult)))
-                    db = max(-4, min(3, round((b - ab) / mult)))
-                    nr, ng, nb_ = clamp8(ar + dr * mult), clamp8(ag + dg * mult), clamp8(ab + db * mult)
-                    e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
-                    if e < best_err:
-                        best_err = e
-                        best_c = 0x800 | (turbo << 10) | ((dr & 0x7) << 7) | ((dg & 0xF) << 3) | (db & 0x7)
-                        best_rgb = (nr, ng, nb_)
-                ar, ag, ab = best_rgb
-                items.append((best_c, 12))
-
-    elif fmt == 14:  # HAM16_DIR
-        for r, g, b in row_rgb:
-            code, ar, ag, ab = _enc_anc16_555(r, g, b)
-            items.append((code, 16))
-
-    elif fmt == 15:  # RGB16
+    elif fmt == 8:  # RGB565 (0xF81F = transparent)
         for r, g, b in row_rgb:
             code = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
-            if code == 0:
-                code = 0x0821
+            if code == 0xF81F:
+                code = 0xF81E
             items.append((code, 16))
+    elif fmt == 9:  # ARGB32
+        for x, (r, g, b) in enumerate(row_rgb):
+            a8 = 255 if alpha_row is None else clamp8(int(alpha_row[x]))
+            items.append(((a8 << 24) | (r << 16) | (g << 8) | b, 32))
+    else:
+        seq = HAM_SEQ[fmt]
+        pure_delta = (fmt in (25, 38))
+        for x, (r, g, b) in enumerate(row_rgb):
+            lx = x % wpx
+            bw = seq[lx % len(seq)]
+            if bw == 16:
+                c, ar, ag, ab = _enc_ham16_554x2(r, g, b, ar, ag, ab, allow_delta=(x > 0))
+            else:
+                c, ar, ag, ab = _enc_ham_sub(
+                    bw, r, g, b, ar, ag, ab, get_clut, pal,
+                    is_first_px=(x == 0), pure_delta=pure_delta
+                )
+            items.append((c, bw))
 
-    elif fmt == 16:  # ARGB32
-        for r, g, b in row_rgb:
-            items.append((0xFF000000 | (r << 16) | (g << 8) | b, 32))
-
-    elif fmt == 19:  # HAM08_D
-        for r, g, b in row_rgb:
-            best_c, best_err, best_rgb = 1, 999999, (ar, ag, ab)
-            for tm, mult in ((0, 1), (1, 4), (2, 8), (3, 16)):
-                sr, nr = _best_two_delta(ar, r, mult)
-                sg, ng = _best_two_delta(ag, g, mult)
-                sb, nb_ = _best_two_delta(ab, b, mult)
-                c = (tm << 6) | (sr << 4) | (sg << 2) | sb
-                if c == 0:
-                    continue
-                e = abs(r - nr) + abs(g - ng) + abs(b - nb_)
-                if e < best_err:
-                    best_err, best_c, best_rgb = e, c, (nr, ng, nb_)
-            ar, ag, ab = best_rgb
-            items.append((best_c, 8))
-
-    # Pack into nw 64-bit (8-byte) containers
     if eff_ha > 0:
         max_q = (1 << eff_ha) - 1
         packed_items = []

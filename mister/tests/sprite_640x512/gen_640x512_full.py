@@ -23,24 +23,15 @@ def main():
     FIELD_H = 246
     HALF_W = 320
 
-    for fmt in range(20):
-        if fmt == 19:
-            # HAM08_D: single 640px sprite per field (no center seam)
-            chunks = [bytearray() for _ in range(2)]  # EvenFull, OddFull
-            for fy in range(FIELD_H):
-                ye = 20 + fy * 2
-                yo = 21 + fy * 2
-                chunks[0].extend(enc.encode_row_64([px[x, ye] for x in range(640)], fmt, pal, luts))
-                chunks[1].extend(enc.encode_row_64([px[x, yo] for x in range(640)], fmt, pal, luts))
-        else:
-            chunks = [bytearray() for _ in range(4)]  # EvenLeft, EvenRight, OddLeft, OddRight
-            for fy in range(FIELD_H):
-                ye = 20 + fy * 2
-                yo = 21 + fy * 2
-                chunks[0].extend(enc.encode_row_64([px[x, ye] for x in range(0, HALF_W)], fmt, pal, luts))
-                chunks[1].extend(enc.encode_row_64([px[x, ye] for x in range(HALF_W, 640)], fmt, pal, luts))
-                chunks[2].extend(enc.encode_row_64([px[x, yo] for x in range(0, HALF_W)], fmt, pal, luts))
-                chunks[3].extend(enc.encode_row_64([px[x, yo] for x in range(HALF_W, 640)], fmt, pal, luts))
+    for fmt in list(range(10)) + list(range(16, 28)):
+        chunks = [bytearray() for _ in range(4)]  # EvenLeft, EvenRight, OddLeft, OddRight
+        for fy in range(FIELD_H):
+            ye = 20 + fy * 2
+            yo = 21 + fy * 2
+            chunks[0].extend(enc.encode_row_64([px[x, ye] for x in range(0, HALF_W)], fmt, pal, luts))
+            chunks[1].extend(enc.encode_row_64([px[x, ye] for x in range(HALF_W, 640)], fmt, pal, luts))
+            chunks[2].extend(enc.encode_row_64([px[x, yo] for x in range(0, HALF_W)], fmt, pal, luts))
+            chunks[3].extend(enc.encode_row_64([px[x, yo] for x in range(HALF_W, 640)], fmt, pal, luts))
         # Pad each quarter to 32-byte alignment for d_data_ptr[4:0] == 0
         for c in chunks:
             rem = len(c) % 32

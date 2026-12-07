@@ -162,8 +162,13 @@ module sprite_engine (
     wire sol_render        = sol_s3 && !sol_s4;
 
     wire [15:0] dma_reg_rdata;
+`ifdef SPR_ENABLE_CAPTURE
     wire [15:0] cap_reg_rdata;
     wire        cap_done;
+`else
+    wire [15:0] cap_reg_rdata = 16'h0000;
+    wire        cap_done      = 1'b0;
+`endif
 
     always @(*) begin
         case (reg_addr)
@@ -206,15 +211,14 @@ module sprite_engine (
     // ----------------------------------------------------------------
     wire        sprite_active;
     wire signed [15:0] spr_x;
-    wire [4:0]  spr_fmt;
+    wire [5:0]  spr_fmt;
     wire [7:0]  spr_prio;
     wire [7:0]  spr_alpha;
     wire [1:0]  spr_blend_mode;
-    wire [8:0]  spr_x_scale;
+    wire [11:0] spr_x_scale;
     wire        spr_smooth;
     wire        spr_h_flip;
     wire [14:0] spr_w_px;
-    wire [1:0]  spr_ham_alpha;
     wire        spr_start_line;
 
     wire [63:0] stream_word64;
@@ -226,6 +230,12 @@ module sprite_engine (
     reg         blend_reg_we;
     wire        rmw_busy      = rmw_s1_valid || rmw_s2_valid || rmw_s3_valid || blend_reg_we;
     wire        pipeline_idle = (fifo_count == 3'd0) && !s0_valid && !dec_in_valid && !dec_out_valid && !scale_busy && !rmw_busy;
+    reg         pipeline_idle_r;
+    always @(posedge clk_render or negedge rst_n) begin
+        if (!rst_n)              pipeline_idle_r <= 1'b1;
+        else if (spr_start_line) pipeline_idle_r <= 1'b0;
+        else                     pipeline_idle_r <= pipeline_idle;
+    end
 
     wire        render_ready;
 
@@ -259,13 +269,12 @@ module sprite_engine (
         .spr_smooth        (spr_smooth),
         .spr_h_flip        (spr_h_flip),
         .spr_w_px          (spr_w_px),
-        .spr_ham_alpha     (spr_ham_alpha),
         .spr_start_line    (spr_start_line),
 
         .stream_word64     (stream_word64),
         .stream_valid      (stream_valid),
         .stream_ack        (stream_ack),
-        .render_ready      (render_ready && pipeline_idle),
+        .render_ready      (render_ready && pipeline_idle_r),
         .line_done         (line_done),
         .engine_en_out     (dma_engine_en),
         .cap_en_out        (dma_cap_en)
@@ -282,56 +291,37 @@ module sprite_engine (
     (* syn_maxfan = 4 *) reg [2:0]  sub_px_cnt;
     reg [6:0]  word_px_rem;
 
-    function [6:0] get_word64_px_unp(input [4:0] fmt, input [1:0] ham_alpha);
+    function [6:0] get_word64_px_unp(input [5:0] fmt);
         case (fmt)
-            5'd0:    get_word64_px_unp = 7'd64; // CLUT01
-            5'd1:    get_word64_px_unp = 7'd32; // CLUT02
-            5'd2:    get_word64_px_unp = 7'd21; // CLUT03
-            5'd3:    get_word64_px_unp = 7'd16; // CLUT04
-            5'd4:    get_word64_px_unp = 7'd12; // CLUT05
-            5'd5:    get_word64_px_unp = 7'd10; // CLUT06
-            5'd6:    get_word64_px_unp = 7'd9;  // CLUT07
-            5'd7:    get_word64_px_unp = 7'd8;  // CLUT08
-            5'd8: case (ham_alpha)              // HAM04
-                2'd1:    get_word64_px_unp = 7'd10;
-                2'd2:    get_word64_px_unp = 7'd9;
-                2'd3:    get_word64_px_unp = 7'd8;
-                default: get_word64_px_unp = 7'd16;
-            endcase
-            5'd9: case (ham_alpha)              // HAM06
-                2'd1:    get_word64_px_unp = 7'd10;
-                2'd2,
-                2'd3:    get_word64_px_unp = 7'd8;
-                default: get_word64_px_unp = 7'd16;
-            endcase
-            5'd10, 5'd11,
-            5'd18, 5'd19: case (ham_alpha)      // HAM08 / HAM12_686 / D
-                2'd1:    get_word64_px_unp = 7'd6;
-                2'd2,
-                2'd3:    get_word64_px_unp = 7'd5;
-                default: get_word64_px_unp = 7'd8;
-            endcase
-            5'd12, 5'd17: case (ham_alpha)      // HAM12_5555 / 5D
-                2'd1:    get_word64_px_unp = 7'd7;
-                2'd2:    get_word64_px_unp = 7'd6;
-                2'd3:    get_word64_px_unp = 7'd5;
-                default: get_word64_px_unp = 7'd10;
-            endcase
-            5'd13: case (ham_alpha)             // HAM16_12x4
-                2'd1,
-                2'd2:    get_word64_px_unp = 7'd4;
-                2'd3:    get_word64_px_unp = 7'd3;
-                default: get_word64_px_unp = 7'd5;
-            endcase
-            5'd14:   get_word64_px_unp = (ham_alpha == 2'd0) ? 7'd4 : 7'd3; // HAM16 Direct
-            5'd15:   get_word64_px_unp = 7'd4;  // RGB16 Direct
-            5'd16:   get_word64_px_unp = 7'd2;  // ARGB32
-            default: get_word64_px_unp = 7'd8;
+            6'd0:         get_word64_px_unp = 7'd64; // CLUT1
+            6'd1:         get_word64_px_unp = 7'd32; // CLUT2
+            6'd2:         get_word64_px_unp = 7'd21; // CLUT3
+            6'd3:         get_word64_px_unp = 7'd16; // CLUT4
+            6'd4:         get_word64_px_unp = 7'd12; // CLUT5
+            6'd5:         get_word64_px_unp = 7'd10; // CLUT6
+            6'd6:         get_word64_px_unp = 7'd9;  // CLUT7
+            6'd7:         get_word64_px_unp = 7'd8;  // CLUT8
+            6'd8:         get_word64_px_unp = 7'd4;  // RGB565
+            6'd9:         get_word64_px_unp = 7'd2;  // ARGB32
+            6'd16, 6'd17: get_word64_px_unp = 7'd16; // HAM_32BIT_53535353, HAM_32BIT_63436343
+            6'd18, 6'd19: get_word64_px_unp = 7'd14; // HAM_32BIT_5454545, HAM_32BIT_6454544
+            6'd20, 6'd21: get_word64_px_unp = 7'd12; // HAM_32BIT_655655, HAM_32BIT_646565
+            6'd22, 6'd23,
+            6'd32:        get_word64_px_unp = 7'd10; // HAM_32BIT_85865, HAM_32BIT_86666, HAM_Alpha_2_63535
+            6'd24, 6'd25,
+            6'd33, 6'd34,
+            6'd35:        get_word64_px_unp = 7'd8;  // HAM08, HAM_32BIT_12686_D, HAM_Alpha_3/4
+            6'd26:        get_word64_px_unp = 7'd5;  // HAM_64BIT_1612121212
+            6'd27, 6'd37,
+            6'd38:        get_word64_px_unp = 7'd4;  // HAM_32BIT_1616, HAM_Alpha_4_12_12, HAM_Alpha_4_16_8d
+            6'd36:        get_word64_px_unp = 7'd6;  // HAM_Alpha_4_866
+            default:      get_word64_px_unp = 7'd8;
         endcase
     endfunction
 
     reg [63:0] shreg_data;
-    reg [5:0]  dec_bw;
+    reg [5:0]  cur_bw_r;
+    reg [5:0]  cur_shift_r;
     reg        s0_valid;
     reg [5:0]  s0_bw;
     reg [31:0] s0_raw_code;
@@ -385,47 +375,76 @@ module sprite_engine (
         end
     endfunction
 
+    function [5:0] calc_dec_bw(input [5:0] fmt, input [2:0] px_idx);
+        if (fmt[5:3] == 3'b000) begin
+            calc_dec_bw = {3'd0, fmt[2:0]} + 6'd1; // CLUT 1..8
+        end else case (fmt)
+            6'd8:         calc_dec_bw = 6'd16; // RGB565
+            6'd9:         calc_dec_bw = 6'd32; // ARGB32
+            6'd16, 6'd35: calc_dec_bw = px_idx[0] ? 6'd3 : 6'd5; // 5-3-5-3
+            6'd17, 6'd34: case (px_idx[1:0])                     // 6-3-4-3
+                2'd0: calc_dec_bw = 6'd6;
+                2'd1: calc_dec_bw = 6'd3;
+                2'd2: calc_dec_bw = 6'd4;
+                2'd3: calc_dec_bw = 6'd3;
+            endcase
+            6'd18:        calc_dec_bw = px_idx[0] ? 6'd4 : 6'd5; // 5-4-5-4-5-4-5
+            6'd19: case (px_idx[2:0])                            // 6-4-5-4-5-4-4
+                3'd0:       calc_dec_bw = 6'd6;
+                3'd2, 3'd4: calc_dec_bw = 6'd5;
+                default:    calc_dec_bw = 6'd4;
+            endcase
+            6'd20:        calc_dec_bw = (px_idx == 3'd0) ? 6'd6 : 6'd5; // 6-5-5
+            6'd21: case (px_idx[2:0])                            // 6-4-6-5-6-5
+                3'd0, 3'd2, 3'd4: calc_dec_bw = 6'd6;
+                3'd1:             calc_dec_bw = 6'd4;
+                default:          calc_dec_bw = 6'd5;
+            endcase
+            6'd22: case (px_idx[2:0])                            // 8-5-8-6-5
+                3'd0, 3'd2: calc_dec_bw = 6'd8;
+                3'd3:       calc_dec_bw = 6'd6;
+                default:    calc_dec_bw = 6'd5;
+            endcase
+            6'd23:        calc_dec_bw = (px_idx == 3'd0) ? 6'd8 : 6'd6; // 8-6-6-6-6
+            6'd24:        calc_dec_bw = 6'd8;  // HAM08
+            6'd25: case (px_idx[1:0])                            // HAM_32BIT_12686_D: 12-6-8-6
+                2'd0: calc_dec_bw = 6'd12;
+                2'd1: calc_dec_bw = 6'd6;
+                2'd2: calc_dec_bw = 6'd8;
+                2'd3: calc_dec_bw = 6'd6;
+            endcase
+            6'd26:        calc_dec_bw = (px_idx == 3'd0) ? 6'd16 : 6'd12; // 16-12-12-12-12
+            6'd27:        calc_dec_bw = 6'd16; // HAM_32BIT_1616
+            6'd32: case (px_idx[2:0])                            // 6-3-5-3-5
+                3'd0:       calc_dec_bw = 6'd6;
+                3'd1, 3'd3: calc_dec_bw = 6'd3;
+                default:    calc_dec_bw = 6'd5;
+            endcase
+            6'd33:        calc_dec_bw = px_idx[0] ? 6'd4 : 6'd6; // 6-4-6-4
+            6'd36:        calc_dec_bw = (px_idx == 3'd0) ? 6'd8 : 6'd6; // 8-6-6
+            6'd37:        calc_dec_bw = 6'd12; // HAM_Alpha_4_12_12
+            6'd38:        calc_dec_bw = px_idx[0] ? 6'd8 : 6'd16; // HAM_Alpha_4_16_8d
+            default:      calc_dec_bw = 6'd8;
+        endcase
+    endfunction
+
+    reg [2:0] next_sub_px_cnt;
     always @(*) begin
         case (spr_fmt)
-            5'd0:    dec_bw = 6'd1;  // 1-bit CLUT
-            5'd1:    dec_bw = 6'd2;  // 2-bit CLUT
-            5'd2:    dec_bw = 6'd3;  // 3-bit CLUT
-            5'd3:    dec_bw = 6'd4;  // 4-bit CLUT
-            5'd4:    dec_bw = 6'd5;  // 5-bit CLUT
-            5'd5:    dec_bw = 6'd6;  // 6-bit CLUT
-            5'd6:    dec_bw = 6'd7;  // 7-bit CLUT
-            5'd7:    dec_bw = 6'd8;  // 8-bit CLUT
-            5'd8:    dec_bw = 6'd4;  // HAM04
-            5'd9: begin              // HAM06: 6, 3, 4, 3
-                case (sub_px_cnt[1:0])
-                    2'd0: dec_bw = 6'd6;
-                    2'd1: dec_bw = 6'd3;
-                    2'd2: dec_bw = 6'd4;
-                    2'd3: dec_bw = 6'd3;
-                endcase
-            end
-            5'd10:   dec_bw = 6'd8;  // HAM08
-            5'd11, 5'd18: begin      // HAM12 12_686: 12, 6, 8, 6
-                case (sub_px_cnt[1:0])
-                    2'd0: dec_bw = 6'd12;
-                    2'd1: dec_bw = 6'd6;
-                    2'd2: dec_bw = 6'd8;
-                    2'd3: dec_bw = 6'd6;
-                endcase
-            end
-            5'd12, 5'd17: begin      // HAM12 12_5555: 12, 5, 5, 5, 5
-                dec_bw = (sub_px_cnt == 3'd0) ? 6'd12 : 6'd5;
-            end
-            5'd13: begin             // HAM16 12x4: 16, 12, 12, 12, 12
-                dec_bw = (sub_px_cnt == 3'd0) ? 6'd16 : 6'd12;
-            end
-            5'd14:   dec_bw = 6'd16; // HAM16 Direct
-            5'd15:   dec_bw = 6'd16; // RGB16 (RGB565)
-            5'd16:   dec_bw = 6'd32; // ARGB32
-            5'd19:   dec_bw = 6'd8;  // HAM08_D
-            default: dec_bw = 6'd8;  // HAM / default 8-bit
+            6'd16, 6'd33,
+            6'd35, 6'd38: next_sub_px_cnt = (sub_px_cnt == 3'd1) ? 3'd0 : (sub_px_cnt + 3'd1);
+            6'd20, 6'd36: next_sub_px_cnt = (sub_px_cnt == 3'd2) ? 3'd0 : (sub_px_cnt + 3'd1);
+            6'd17, 6'd25,
+            6'd34:        next_sub_px_cnt = (sub_px_cnt == 3'd3) ? 3'd0 : (sub_px_cnt + 3'd1);
+            6'd22, 6'd23,
+            6'd26, 6'd32: next_sub_px_cnt = (sub_px_cnt == 3'd4) ? 3'd0 : (sub_px_cnt + 3'd1);
+            6'd21:        next_sub_px_cnt = (sub_px_cnt == 3'd5) ? 3'd0 : (sub_px_cnt + 3'd1);
+            6'd18, 6'd19: next_sub_px_cnt = (sub_px_cnt == 3'd6) ? 3'd0 : (sub_px_cnt + 3'd1);
+            default:      next_sub_px_cnt = 3'd0;
         endcase
     end
+    wire [5:0] next_bw_comb    = calc_dec_bw(spr_fmt, next_sub_px_cnt);
+    wire [5:0] first_bw_comb   = calc_dec_bw(spr_fmt, 3'd0);
 
     // DMA flow control: leave 1-word headroom for registered stream_valid in flight
     assign stream_ack = (fifo_count < 3'd3) || spr_start_line;
@@ -434,8 +453,9 @@ module sprite_engine (
     wire fifo_pop    = (word_px_rem == 7'd0) && (fifo_count > 3'd0);
     wire shift_pixel = (word_px_rem > 7'd0) && scale_src_ack;
 
-    wire is_ham_fmt = (spr_fmt >= 5'd8 && spr_fmt <= 5'd14) || (spr_fmt >= 5'd17 && spr_fmt <= 5'd19);
-    wire [1:0] eff_ham_alpha = is_ham_fmt ? spr_ham_alpha : 2'd0;
+    wire [1:0] eff_ham_alpha = !spr_fmt[5] ? 2'd0 :
+                               (spr_fmt == 6'd32) ? 2'd1 :
+                               (spr_fmt == 6'd33) ? 2'd2 : 2'd3;
     wire [2:0] ham_alpha_bit_cnt = (eff_ham_alpha == 2'd1) ? 3'd2 :
                                    (eff_ham_alpha == 2'd2) ? 3'd3 :
                                    (eff_ham_alpha == 2'd3) ? 3'd4 : 3'd0;
@@ -445,7 +465,7 @@ module sprite_engine (
 
     reg [31:0] raw_code_comb;
     always @(*) begin
-        case (dec_bw)
+        case (cur_bw_r)
             6'd1:  raw_code_comb = {31'd0, shreg_ham[63]};
             6'd2:  raw_code_comb = {30'd0, shreg_ham[63:62]};
             6'd3:  raw_code_comb = {29'd0, shreg_ham[63:61]};
@@ -470,6 +490,8 @@ module sprite_engine (
             fifo_rd_ptr   <= 2'd0;
             fifo_count    <= 3'd0;
             shreg_data    <= 64'd0;
+            cur_bw_r      <= 6'd8;
+            cur_shift_r   <= 6'd8;
             sub_px_cnt    <= 3'd0;
             word_px_rem   <= 7'd0;
             s0_valid      <= 1'b0;
@@ -488,6 +510,8 @@ module sprite_engine (
             fifo_rd_ptr   <= 2'd0;
             fifo_count    <= 3'd0;
             shreg_data    <= 64'd0;
+            cur_bw_r      <= 6'd8;
+            cur_shift_r   <= 6'd8;
             sub_px_cnt    <= 3'd0;
             word_px_rem   <= 7'd0;
             s0_valid          <= 1'b0;
@@ -521,24 +545,22 @@ module sprite_engine (
             if (fifo_pop) begin
                 // Load next self-contained 64-bit container (discards any trailing pad bits)
                 shreg_data  <= burst_fifo[fifo_rd_ptr];
-                word_px_rem <= get_word64_px_unp(spr_fmt, spr_ham_alpha);
+                word_px_rem <= get_word64_px_unp(spr_fmt);
                 sub_px_cnt  <= 3'd0;
+                cur_bw_r    <= first_bw_comb;
+                cur_shift_r <= first_bw_comb + {3'd0, ham_alpha_bit_cnt};
                 fifo_rd_ptr <= fifo_rd_ptr + 2'd1;
             end else if (shift_pixel) begin
                 s0_raw_code   <= raw_code_comb;
-                s0_bw         <= dec_bw;
+                s0_bw         <= cur_bw_r;
                 s0_alpha_mode <= eff_ham_alpha;
                 s0_alpha_raw  <= shreg_data[63:60];
                 s0_valid      <= 1'b1;
-                shreg_data    <= shreg_data << ({1'b0, dec_bw} + {4'd0, ham_alpha_bit_cnt});
+                shreg_data    <= shreg_data << cur_shift_r;
                 word_px_rem   <= word_px_rem - 7'd1;
-                case (spr_fmt)
-                    5'd9:         sub_px_cnt <= (sub_px_cnt == 3'd3) ? 3'd0 : (sub_px_cnt + 3'd1);
-                    5'd11, 5'd18: sub_px_cnt <= (sub_px_cnt == 3'd3) ? 3'd0 : (sub_px_cnt + 3'd1);
-                    5'd12, 5'd17: sub_px_cnt <= (sub_px_cnt == 3'd4) ? 3'd0 : (sub_px_cnt + 3'd1);
-                    5'd13:        sub_px_cnt <= (sub_px_cnt == 3'd4) ? 3'd0 : (sub_px_cnt + 3'd1);
-                    default:      sub_px_cnt <= 3'd0;
-                endcase
+                sub_px_cnt    <= next_sub_px_cnt;
+                cur_bw_r      <= next_bw_comb;
+                cur_shift_r   <= next_bw_comb + {3'd0, ham_alpha_bit_cnt};
             end
 
             // Stage 1: Pack all formats + Palette into universal HAM25 ({bit24, RGB24/3x8b-Delta})
@@ -546,287 +568,151 @@ module sprite_engine (
                 dec_in_valid      <= 1'b1;
                 dec_in_alpha_mode <= s0_alpha_mode;
                 dec_in_alpha_raw  <= s0_alpha_raw;
-                if ((s0_alpha_mode == 2'd0) && (s0_raw_code == 32'h0)) begin
+                if ((spr_fmt[5:3] == 3'b000) && (s0_raw_code == 32'h0)) begin
+                    // CLUT 1..8 index 0 = transparent
                     dec_ham31     <= {1'b1, 6'd0, 24'h000000};
                     dec_in_alpha  <= 8'h00;
                     dec_in_opaque <= 1'b0;
-                end else case (spr_fmt)
-                    5'd0, 5'd1, 5'd2, 5'd3,
-                    5'd4, 5'd5, 5'd6, 5'd7: begin
-                        dec_ham31     <= {1'b1, 6'd0, dec_pal_data};
-                        dec_in_alpha  <= spr_alpha;
-                        dec_in_opaque <= 1'b1;
-                    end
-                    5'd16: begin // ARGB32
-                        dec_ham31     <= {1'b1, 6'd0, s0_raw_code[23:0]};
-                        dec_in_alpha  <= s0_raw_code[31:24];
-                        dec_in_opaque <= (s0_raw_code[31:24] != 8'h00);
-                    end
-                    5'd15: begin // RGB16 (RGB565)
-                        dec_ham31     <= {1'b1, 6'd0, s0_raw_code[15:11], 3'b000, s0_raw_code[10:5], 2'b00, s0_raw_code[4:0], 3'b000};
-                        dec_in_alpha  <= spr_alpha;
-                        dec_in_opaque <= 1'b1;
-                    end
-                    5'd8: begin // HAM04
-                        if (!s0_raw_code[3]) begin
-                            dec_ham31 <= {1'b1, 6'd0, dec_pal_data};
-                        end else begin
-                            dec_ham31 <= {1'b0,
-                                s0_raw_code[2] ? 10'sd8 : -10'sd8,
-                                s0_raw_code[1] ? 10'sd8 : -10'sd8,
-                                s0_raw_code[0] ? 10'sd8 : -10'sd8};
-                        end
-                        dec_in_alpha  <= spr_alpha;
-                        dec_in_opaque <= 1'b1;
-                    end
-                    5'd9: begin // HAM06 (6, 3, 4, 3)
-                        if (s0_bw == 6'd6) begin
-                            if (!s0_raw_code[5]) begin
-                                dec_ham31 <= {1'b1, 6'd0, dec_pal_data};
-                            end else begin
-                                begin: h06_6_blk
-                                    reg [4:0] m06;
-                                    m06 = s0_raw_code[4] ? 5'd16 : 5'd4;
-                                    dec_ham31 <= {1'b0,
-                                        ham_scale_s10(s0_raw_code[3] ? 6'sd1 : -6'sd1, m06),
-                                        ham_scale_s10(ham_two_delta(s0_raw_code[2:1]), m06),
-                                        ham_scale_s10(s0_raw_code[0] ? 6'sd1 : -6'sd1, m06)};
-                                end
-                            end
-                        end else if (s0_bw == 6'd3) begin
-                            if (!s0_raw_code[2]) begin
-                                dec_ham31 <= {1'b1, 6'd0, dec_pal_data};
-                            end else begin
-                                dec_ham31 <= {1'b0,
-                                    s0_raw_code[1] ? 10'sd8 : -10'sd8,
-                                    s0_raw_code[0] ? 10'sd8 : -10'sd8,
-                                    s0_raw_code[1] ? 10'sd8 : -10'sd8};
-                            end
-                        end else begin
-                            if (!s0_raw_code[3]) begin
-                                dec_ham31 <= {1'b1, 6'd0, dec_pal_data};
-                            end else begin
-                                dec_ham31 <= {1'b0,
-                                    s0_raw_code[2] ? 10'sd8 : -10'sd8,
-                                    s0_raw_code[1] ? 10'sd8 : -10'sd8,
-                                    s0_raw_code[0] ? 10'sd8 : -10'sd8};
-                            end
-                        end
-                        dec_in_alpha  <= spr_alpha;
-                        dec_in_opaque <= 1'b1;
-                    end
-                    5'd10: begin // HAM08
-                        if (!s0_raw_code[7]) begin
-                            dec_ham31 <= {1'b1, 6'd0, dec_pal_data};
-                        end else begin
-                            begin: h08_blk
-                                reg [4:0] m08;
-                                m08 = s0_raw_code[6] ? 5'd16 : 5'd4;
-                                dec_ham31 <= {1'b0,
-                                    ham_scale_s10(ham_two_delta(s0_raw_code[5:4]), m08),
-                                    ham_scale_s10(ham_two_delta(s0_raw_code[3:2]), m08),
-                                    ham_scale_s10(ham_two_delta(s0_raw_code[1:0]), m08)};
-                            end
-                        end
-                        dec_in_alpha  <= spr_alpha;
-                        dec_in_opaque <= 1'b1;
-                    end
-                    5'd11: begin // HAM12 (12-6-8-6)
+                end else if ((spr_fmt == 6'd8) && (s0_raw_code[15:0] == 16'hF81F)) begin
+                    // RGB565 magic-pink 0xF81F = transparent (0x0000 black is opaque)
+                    dec_ham31     <= {1'b1, 6'd0, 24'h000000};
+                    dec_in_alpha  <= 8'h00;
+                    dec_in_opaque <= 1'b0;
+                end else if (spr_fmt[5:3] == 3'b000) begin
+                    // CLUT 1..8
+                    dec_ham31     <= {1'b1, 6'd0, dec_pal_data};
+                    dec_in_alpha  <= spr_alpha;
+                    dec_in_opaque <= 1'b1;
+                end else if (spr_fmt == 6'd8) begin
+                    // RGB565 Direct
+                    dec_ham31     <= {1'b1, 6'd0, s0_raw_code[15:11], 3'b000, s0_raw_code[10:5], 2'b00, s0_raw_code[4:0], 3'b000};
+                    dec_in_alpha  <= spr_alpha;
+                    dec_in_opaque <= 1'b1;
+                end else if (spr_fmt == 6'd9) begin
+                    // ARGB32 Direct (global_alpha * pixel_alpha in u_decoder)
+                    dec_ham31     <= {1'b1, 6'd0, s0_raw_code[23:0]};
+                    dec_in_alpha  <= s0_raw_code[31:24];
+                    dec_in_opaque <= (s0_raw_code[31:24] != 8'h00);
+                end else begin: s1_ham_blk
+                    reg        is_delta_px;
+                    reg signed [5:0] raw_dr, raw_dg, raw_db;
+                    reg [4:0]  raw_mult;
+                    reg [23:0] anc_rgb;
+
+                    is_delta_px = 1'b0;
+                    raw_dr      = 6'sd0;
+                    raw_dg      = 6'sd0;
+                    raw_db      = 6'sd0;
+                    raw_mult    = 5'd4;
+                    anc_rgb     = dec_pal_data;
+
+                    if (spr_fmt == 6'd25) begin
+                        // HAM_32BIT_12686_D: 12b RGB444 anchor + 6b/8b pure 4-step delta
                         if (s0_bw == 6'd12) begin
-                            if (!s0_raw_code[11]) begin
-                                dec_ham31 <= {1'b1, 6'd0,
-                                    {s0_raw_code[9:7], s0_raw_code[10], 4'b0000},
-                                    {s0_raw_code[6:3], 4'b0000},
-                                    {s0_raw_code[2:0], s0_raw_code[10], 4'b0000}};
-                            end else begin
-                                begin: h11_12_blk
-                                    reg [4:0] m11;
-                                    m11 = s0_raw_code[10] ? 5'd16 : 5'd4;
-                                    dec_ham31 <= {1'b0,
-                                        ham_scale_s10({{3{s0_raw_code[9]}}, s0_raw_code[9:7]}, m11),
-                                        ham_scale_s10({{2{s0_raw_code[6]}}, s0_raw_code[6:3]}, m11),
-                                        ham_scale_s10({{3{s0_raw_code[2]}}, s0_raw_code[2:0]}, m11)};
-                                end
-                            end
+                            anc_rgb = {
+                                {s0_raw_code[9:7], s0_raw_code[10], 4'b0000},
+                                {s0_raw_code[6:3], 4'b0000},
+                                {s0_raw_code[2:0], s0_raw_code[10], 4'b0000}
+                            };
                         end else if (s0_bw == 6'd6) begin
-                            if (!s0_raw_code[5]) begin
-                                dec_ham31 <= {1'b1, 6'd0, dec_pal_data};
-                            end else begin
-                                begin: h11_6_blk
-                                    reg [4:0] m11_6;
-                                    m11_6 = s0_raw_code[4] ? 5'd16 : 5'd4;
-                                    dec_ham31 <= {1'b0,
-                                        ham_scale_s10(s0_raw_code[3] ? 6'sd1 : -6'sd1, m11_6),
-                                        ham_scale_s10(ham_two_delta(s0_raw_code[2:1]), m11_6),
-                                        ham_scale_s10(s0_raw_code[0] ? 6'sd1 : -6'sd1, m11_6)};
-                                end
-                            end
+                            is_delta_px = 1'b1;
+                            raw_mult    = ham_turbo_mult(s0_raw_code[5:4]);
+                            raw_dr      = s0_raw_code[3] ? 6'sd1 : -6'sd1;
+                            raw_dg      = ham_two_delta(s0_raw_code[2:1]);
+                            raw_db      = s0_raw_code[0] ? 6'sd1 : -6'sd1;
                         end else begin
-                            if (!s0_raw_code[7]) begin
-                                dec_ham31 <= {1'b1, 6'd0, dec_pal_data};
-                            end else begin
-                                begin: h11_8_blk
-                                    reg [4:0] m11_8;
-                                    m11_8 = s0_raw_code[6] ? 5'd16 : 5'd4;
-                                    dec_ham31 <= {1'b0,
-                                        ham_scale_s10(ham_two_delta(s0_raw_code[5:4]), m11_8),
-                                        ham_scale_s10(ham_two_delta(s0_raw_code[3:2]), m11_8),
-                                        ham_scale_s10(ham_two_delta(s0_raw_code[1:0]), m11_8)};
-                                end
-                            end
+                            is_delta_px = 1'b1;
+                            raw_mult    = ham_turbo_mult(s0_raw_code[7:6]);
+                            raw_dr      = ham_two_delta(s0_raw_code[5:4]);
+                            raw_dg      = ham_two_delta(s0_raw_code[3:2]);
+                            raw_db      = ham_two_delta(s0_raw_code[1:0]);
                         end
-                        dec_in_alpha  <= 8'hFF;
-                        dec_in_opaque <= 1'b1;
-                    end
-                    5'd12: begin // HAM12 (12-5-5-5-5)
-                        if (s0_bw == 6'd12) begin
-                            if (!s0_raw_code[11]) begin
-                                dec_ham31 <= {1'b1, 6'd0,
-                                    {s0_raw_code[9:7], s0_raw_code[10], 4'b0000},
-                                    {s0_raw_code[6:3], 4'b0000},
-                                    {s0_raw_code[2:0], s0_raw_code[10], 4'b0000}};
-                            end else begin
-                                begin: h12_12_blk
-                                    reg [4:0] m12;
-                                    m12 = s0_raw_code[10] ? 5'd16 : 5'd4;
-                                    dec_ham31 <= {1'b0,
-                                        ham_scale_s10({{3{s0_raw_code[9]}}, s0_raw_code[9:7]}, m12),
-                                        ham_scale_s10({{2{s0_raw_code[6]}}, s0_raw_code[6:3]}, m12),
-                                        ham_scale_s10({{3{s0_raw_code[2]}}, s0_raw_code[2:0]}, m12)};
-                                end
-                            end
-                        end else begin
-                            if (!s0_raw_code[4]) begin
-                                dec_ham31 <= {1'b1, 6'd0, dec_pal_data};
-                            end else begin
-                                begin: h12_5_blk
-                                    reg [4:0] m12_5;
-                                    m12_5 = s0_raw_code[3] ? 5'd16 : 5'd4;
-                                    dec_ham31 <= {1'b0,
-                                        ham_scale_s10(s0_raw_code[2] ? 6'sd1 : -6'sd1, m12_5),
-                                        ham_scale_s10(s0_raw_code[1] ? 6'sd1 : -6'sd1, m12_5),
-                                        ham_scale_s10(s0_raw_code[0] ? 6'sd1 : -6'sd1, m12_5)};
-                                end
-                            end
-                        end
-                        dec_in_alpha  <= spr_alpha;
-                        dec_in_opaque <= 1'b1;
-                    end
-                    5'd13: begin // HAM16 (12x4)
+                    end else if (spr_fmt == 6'd26 || spr_fmt == 6'd27 || spr_fmt == 6'd37 || spr_fmt == 6'd38) begin
+                        // HAM16 (5-5-4x2), HAM12, or HAM08_DELTA (fmt 38 px 1)
                         if (s0_bw == 6'd16) begin
                             if (!s0_raw_code[15]) begin
-                                dec_ham31 <= {1'b1, 6'd0, s0_raw_code[14:10], 3'b000, s0_raw_code[9:5], 3'b000, s0_raw_code[4:0], 3'b000};
+                                anc_rgb = {s0_raw_code[14:10], 3'b000, s0_raw_code[9:5], 3'b000, s0_raw_code[4:0], 3'b000};
                             end else begin
-                                begin: h13_16_blk
-                                    reg [4:0] m13_16;
-                                    m13_16 = s0_raw_code[14] ? 5'd16 : 5'd4;
-                                    dec_ham31 <= {1'b0,
-                                        ham_scale_s10({{2{s0_raw_code[13]}}, s0_raw_code[13:10]}, m13_16),
-                                        ham_scale_s10({s0_raw_code[9], s0_raw_code[9:5]}, m13_16),
-                                        ham_scale_s10({s0_raw_code[4], s0_raw_code[4:0]}, m13_16)};
-                                end
+                                is_delta_px = 1'b1;
+                                raw_mult    = s0_raw_code[14] ? 5'd16 : 5'd4;
+                                raw_dr      = {s0_raw_code[13], s0_raw_code[13:9]};
+                                raw_dg      = {s0_raw_code[8],  s0_raw_code[8:4]};
+                                raw_db      = {s0_raw_code[3],  s0_raw_code[3:0], 1'b0}; // 4-bit x2
                             end
-                        end else begin
+                        end else if (s0_bw == 6'd12) begin
                             if (!s0_raw_code[11]) begin
-                                dec_ham31 <= {1'b1, 6'd0,
+                                anc_rgb = {
                                     {s0_raw_code[9:7], s0_raw_code[10], 4'b0000},
                                     {s0_raw_code[6:3], 4'b0000},
-                                    {s0_raw_code[2:0], s0_raw_code[10], 4'b0000}};
+                                    {s0_raw_code[2:0], s0_raw_code[10], 4'b0000}
+                                };
                             end else begin
-                                begin: h13_12_blk
-                                    reg [4:0] m13_12;
-                                    m13_12 = s0_raw_code[10] ? 5'd16 : 5'd4;
-                                    dec_ham31 <= {1'b0,
-                                        ham_scale_s10({{3{s0_raw_code[9]}}, s0_raw_code[9:7]}, m13_12),
-                                        ham_scale_s10({{2{s0_raw_code[6]}}, s0_raw_code[6:3]}, m13_12),
-                                        ham_scale_s10({{3{s0_raw_code[2]}}, s0_raw_code[2:0]}, m13_12)};
-                                end
-                            end
-                        end
-                        dec_in_alpha  <= spr_alpha;
-                        dec_in_opaque <= 1'b1;
-                    end
-                    5'd14: begin // HAM16 Direct
-                        if (!s0_raw_code[15]) begin
-                            dec_ham31 <= {1'b1, 6'd0, s0_raw_code[14:10], 3'b000, s0_raw_code[9:5], 3'b000, s0_raw_code[4:0], 3'b000};
-                        end else begin
-                            begin: h14_blk
-                                reg [4:0] m14;
-                                m14 = s0_raw_code[14] ? 5'd16 : 5'd4;
-                                dec_ham31 <= {1'b0,
-                                    ham_scale_s10({{2{s0_raw_code[13]}}, s0_raw_code[13:10]}, m14),
-                                    ham_scale_s10({s0_raw_code[9], s0_raw_code[9:5]}, m14),
-                                    ham_scale_s10({s0_raw_code[4], s0_raw_code[4:0]}, m14)};
-                            end
-                        end
-                        dec_in_alpha  <= spr_alpha;
-                        dec_in_opaque <= 1'b1;
-                    end
-                    5'd17: begin // HAM12_5D
-                        if (s0_bw == 6'd12) begin
-                            dec_ham31 <= {1'b1, 6'd0,
-                                {s0_raw_code[9:7], s0_raw_code[10], 4'b0000},
-                                {s0_raw_code[6:3], 4'b0000},
-                                {s0_raw_code[2:0], s0_raw_code[10], 4'b0000}};
-                        end else begin
-                            begin: h5d_blk
-                                reg [4:0] m5;
-                                m5 = s0_raw_code[4] ? 5'd16 : 5'd4;
-                                dec_ham31 <= {1'b0,
-                                    ham_scale_s10(s0_raw_code[3] ? 3'sd1 : -3'sd1, m5),
-                                    ham_scale_s10(ham_two_delta(s0_raw_code[2:1]), m5),
-                                    ham_scale_s10(s0_raw_code[0] ? 3'sd1 : -3'sd1, m5)};
-                            end
-                        end
-                        dec_in_alpha  <= spr_alpha;
-                        dec_in_opaque <= 1'b1;
-                    end
-                    5'd18: begin // HAM12_686_D
-                        if (s0_bw == 6'd12) begin
-                            dec_ham31 <= {1'b1, 6'd0,
-                                {s0_raw_code[9:7], s0_raw_code[10], 4'b0000},
-                                {s0_raw_code[6:3], 4'b0000},
-                                {s0_raw_code[2:0], s0_raw_code[10], 4'b0000}};
-                        end else if (s0_bw == 6'd6) begin
-                            begin: h6d_blk
-                                reg [4:0] m6;
-                                m6 = ham_turbo_mult(s0_raw_code[5:4]);
-                                dec_ham31 <= {1'b0,
-                                    ham_scale_s10(s0_raw_code[3] ? 3'sd1 : -3'sd1, m6),
-                                    ham_scale_s10(ham_two_delta(s0_raw_code[2:1]), m6),
-                                    ham_scale_s10(s0_raw_code[0] ? 3'sd1 : -3'sd1, m6)};
+                                is_delta_px = 1'b1;
+                                raw_mult    = s0_raw_code[10] ? 5'd16 : 5'd4;
+                                raw_dr      = {{3{s0_raw_code[9]}}, s0_raw_code[9:7]};
+                                raw_dg      = {{2{s0_raw_code[6]}}, s0_raw_code[6:3]};
+                                raw_db      = {{3{s0_raw_code[2]}}, s0_raw_code[2:0]};
                             end
                         end else begin
-                            begin: h8d_blk
-                                reg [4:0] m8;
-                                m8 = ham_turbo_mult(s0_raw_code[7:6]);
-                                dec_ham31 <= {1'b0,
-                                    ham_scale_s10(ham_two_delta(s0_raw_code[5:4]), m8),
-                                    ham_scale_s10(ham_two_delta(s0_raw_code[3:2]), m8),
-                                    ham_scale_s10(ham_two_delta(s0_raw_code[1:0]), m8)};
+                            // fmt 38 px 1: HAM08_DELTA
+                            is_delta_px = 1'b1;
+                            raw_mult    = ham_turbo_mult(s0_raw_code[7:6]);
+                            raw_dr      = ham_two_delta(s0_raw_code[5:4]);
+                            raw_dg      = ham_two_delta(s0_raw_code[3:2]);
+                            raw_db      = ham_two_delta(s0_raw_code[1:0]);
+                        end
+                    end else begin
+                        // Standard HAM03/04/05/06/08 sub-formats (shared across fmt 16..24 & 32..36)
+                        case (s0_bw)
+                            6'd3: if (s0_raw_code[2]) begin
+                                is_delta_px = 1'b1;
+                                raw_mult    = 5'd4;
+                                raw_dr      = s0_raw_code[1] ? 6'sd2 : -6'sd2;
+                                raw_dg      = s0_raw_code[0] ? 6'sd2 : -6'sd2;
+                                raw_db      = s0_raw_code[1] ? 6'sd2 : -6'sd2;
                             end
-                        end
-                        dec_in_alpha  <= spr_alpha;
-                        dec_in_opaque <= 1'b1;
+                            6'd4: if (s0_raw_code[3]) begin
+                                is_delta_px = 1'b1;
+                                raw_mult    = 5'd4;
+                                raw_dr      = s0_raw_code[2] ? 6'sd2 : -6'sd2;
+                                raw_dg      = s0_raw_code[1] ? 6'sd2 : -6'sd2;
+                                raw_db      = s0_raw_code[0] ? 6'sd2 : -6'sd2;
+                            end
+                            6'd5: if (s0_raw_code[4]) begin
+                                is_delta_px = 1'b1;
+                                raw_mult    = s0_raw_code[3] ? 5'd16 : 5'd4;
+                                raw_dr      = s0_raw_code[2] ? 6'sd1 : -6'sd1;
+                                raw_dg      = s0_raw_code[1] ? 6'sd1 : -6'sd1;
+                                raw_db      = s0_raw_code[0] ? 6'sd1 : -6'sd1;
+                            end
+                            6'd6: if (s0_raw_code[5]) begin
+                                is_delta_px = 1'b1;
+                                raw_mult    = s0_raw_code[4] ? 5'd16 : 5'd4;
+                                raw_dr      = s0_raw_code[3] ? 6'sd1 : -6'sd1;
+                                raw_dg      = ham_two_delta(s0_raw_code[2:1]);
+                                raw_db      = s0_raw_code[0] ? 6'sd1 : -6'sd1;
+                            end
+                            default: if (s0_raw_code[7]) begin
+                                is_delta_px = 1'b1;
+                                raw_mult    = s0_raw_code[6] ? 5'd16 : 5'd4;
+                                raw_dr      = ham_two_delta(s0_raw_code[5:4]);
+                                raw_dg      = ham_two_delta(s0_raw_code[3:2]);
+                                raw_db      = ham_two_delta(s0_raw_code[1:0]);
+                            end
+                        endcase
                     end
-                    5'd19: begin // HAM08_D
-                        begin: h8p_blk
-                            reg [4:0] m8p;
-                            m8p = ham_turbo_mult(s0_raw_code[7:6]);
-                            dec_ham31 <= {1'b0,
-                                ham_scale_s10(ham_two_delta(s0_raw_code[5:4]), m8p),
-                                ham_scale_s10(ham_two_delta(s0_raw_code[3:2]), m8p),
-                                ham_scale_s10(ham_two_delta(s0_raw_code[1:0]), m8p)};
-                        end
-                        dec_in_alpha  <= spr_alpha;
-                        dec_in_opaque <= 1'b1;
+
+                    if (is_delta_px) begin
+                        dec_ham31 <= {1'b0,
+                            ham_scale_s10(raw_dr, raw_mult),
+                            ham_scale_s10(raw_dg, raw_mult),
+                            ham_scale_s10(raw_db, raw_mult)};
+                    end else begin
+                        dec_ham31 <= {1'b1, 6'd0, anc_rgb};
                     end
-                    default: begin
-                        dec_ham31     <= {1'b1, 6'd0, dec_pal_data};
-                        dec_in_alpha  <= spr_alpha;
-                        dec_in_opaque <= (s0_raw_code[7:0] != 8'h00);
-                    end
-                endcase
+                    dec_in_alpha  <= spr_alpha;
+                    dec_in_opaque <= 1'b1;
+                end
             end
         end
     end
@@ -852,6 +738,8 @@ module sprite_engine (
         .in_opaque     (dec_in_opaque),
         .in_alpha_mode (dec_in_alpha_mode),
         .in_alpha_raw  (dec_in_alpha_raw),
+        .global_alpha  (spr_alpha),
+        .use_global_mul((spr_fmt == 6'd9) || spr_fmt[5]),
 
         .out_valid  (dec_out_valid),
         .out_r      (dec_r),
@@ -1233,6 +1121,7 @@ module sprite_engine (
     // ----------------------------------------------------------------
     // Submodule 8: Diagnostic Scanline Raw Pixel Capture Buffer
     // ----------------------------------------------------------------
+`ifdef SPR_ENABLE_CAPTURE
     wire signed [11:0] cap_target_line;
 
     // 3-Cycle Pipeline Delay for Scanline Capture alignment with comp_out_rgb
@@ -1279,6 +1168,7 @@ module sprite_engine (
         .reg_rdata       (cap_reg_rdata),
         .cap_target_line (cap_target_line)
     );
+`endif
 
     assign out_rgb = comp_out_rgb;
 

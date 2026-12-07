@@ -26,7 +26,9 @@ module sprite_engine_decoder (
     input  wire [7:0]  in_alpha,
     input  wire        in_opaque,
     input  wire [1:0]  in_alpha_mode, // 00=pass 8b, 01=2b, 10=3b, 11=4b HAM-Alpha
-    input  wire [3:0]  in_alpha_raw,  // MSB-aligned raw alpha bits (2/3/4b),
+    input  wire [3:0]  in_alpha_raw,  // MSB-aligned raw alpha bits (2/3/4b)
+    input  wire [7:0]  global_alpha,  // Global alpha (+$0D) for premultiplication
+    input  wire        use_global_mul,// 1 for ARGB32 / HAM-Alpha (scales pixel alpha by global_alpha),
 
     // Decoded pixel output
     output reg         out_valid,
@@ -83,6 +85,8 @@ module sprite_engine_decoder (
         endcase
     end
 
+    wire [16:0] mul_alpha_w = ({9'd0, global_alpha} + 17'd1) * {9'd0, eff_alpha};
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             acc_r      <= 8'd0;
@@ -108,7 +112,7 @@ module sprite_engine_decoder (
             out_r      <= next_r;
             out_g      <= next_g;
             out_b      <= next_b;
-            out_alpha  <= eff_alpha;
+            out_alpha  <= use_global_mul ? mul_alpha_w[15:8] : eff_alpha;
             out_opaque <= eff_opaque;
         end else begin
             out_valid  <= 1'b0;

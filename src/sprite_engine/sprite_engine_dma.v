@@ -47,15 +47,14 @@ module sprite_engine_dma (
     // Decoded sprite descriptor output for current active sprite
     output reg         sprite_active,
     output reg  signed [15:0] spr_x,
-    output reg  [4:0]  spr_fmt,
+    output reg  [5:0]  spr_fmt,
     output reg  [7:0]  spr_prio,
     output reg  [7:0]  spr_alpha,
     output reg  [1:0]  spr_blend_mode,
-    output reg  [8:0]  spr_x_scale,
+    output reg  [11:0] spr_x_scale,
     output reg         spr_smooth,
     output reg         spr_h_flip,
     output reg  [14:0] spr_w_px,
-    output reg  [1:0]  spr_ham_alpha,
     output reg         spr_start_line,
 
     // Data stream to un-packer / decoder
@@ -193,7 +192,7 @@ module sprite_engine_dma (
     //   16 slots x 128 x 64-bit words (<= 1024 Bytes per sprite)
     // ----------------------------------------------------------------
     (* syn_ramstyle = "block_ram" *) reg [63:0] pat_bram [0:2047];
-    reg [31:0] pat_tag_ptr   [0:15];
+    reg [31:5] pat_tag_ptr   [0:15];
     reg [7:0]  pat_tag_words [0:15];
     reg [15:0] pat_tag_valid;
     reg [1:0]  pat_nru [0:15];
@@ -278,53 +277,33 @@ module sprite_engine_dma (
     reg [8:0]  words_done;
     reg [31:0] cur_line_data_addr;
 
-    function [14:0] calc_spr_w_px(input [7:0] eff_w, input [4:0] fmt, input [1:0] ham_alpha);
+    function [14:0] calc_spr_w_px(input [7:0] eff_w, input [5:0] fmt);
         reg [14:0] w;
         begin
             w = {7'd0, eff_w};
             case (fmt)
-                5'd0:         calc_spr_w_px = w << 6;                         // 64 (CLUT01)
-                5'd1:         calc_spr_w_px = w << 5;                         // 32 (CLUT02)
-                5'd2:         calc_spr_w_px = (w << 4) + (w << 2) + w;        // 21 (CLUT03)
-                5'd3:         calc_spr_w_px = w << 4;                         // 16 (CLUT04)
-                5'd4:         calc_spr_w_px = (w << 3) + (w << 2);            // 12 (CLUT05)
-                5'd5:         calc_spr_w_px = (w << 3) + (w << 1);            // 10 (CLUT06)
-                5'd6:         calc_spr_w_px = (w << 3) + w;                   // 9  (CLUT07)
-                5'd7:         calc_spr_w_px = w << 3;                         // 8  (CLUT08)
-                5'd8: case (ham_alpha)                                        // HAM04
-                    2'd1:     calc_spr_w_px = (w << 3) + (w << 1);            // 10
-                    2'd2:     calc_spr_w_px = (w << 3) + w;                   // 9
-                    2'd3:     calc_spr_w_px = w << 3;                         // 8
-                    default:  calc_spr_w_px = w << 4;                         // 16
-                endcase
-                5'd9: case (ham_alpha)                                        // HAM06
-                    2'd1:     calc_spr_w_px = (w << 3) + (w << 1);            // 10
-                    2'd2,
-                    2'd3:     calc_spr_w_px = w << 3;                         // 8
-                    default:  calc_spr_w_px = w << 4;                         // 16
-                endcase
-                5'd10, 5'd11,
-                5'd18, 5'd19: case (ham_alpha)                                // HAM08/12_686/D
-                    2'd1:     calc_spr_w_px = (w << 2) + (w << 1);            // 6
-                    2'd2,
-                    2'd3:     calc_spr_w_px = (w << 2) + w;                   // 5
-                    default:  calc_spr_w_px = w << 3;                         // 8
-                endcase
-                5'd12, 5'd17: case (ham_alpha)                                // HAM12_5555/5D
-                    2'd1:     calc_spr_w_px = (w << 2) + (w << 1) + w;        // 7
-                    2'd2:     calc_spr_w_px = (w << 2) + (w << 1);            // 6
-                    2'd3:     calc_spr_w_px = (w << 2) + w;                   // 5
-                    default:  calc_spr_w_px = (w << 3) + (w << 1);            // 10
-                endcase
-                5'd13: case (ham_alpha)                                       // HAM16_12x4
-                    2'd1,
-                    2'd2:     calc_spr_w_px = w << 2;                         // 4
-                    2'd3:     calc_spr_w_px = (w << 1) + w;                   // 3
-                    default:  calc_spr_w_px = (w << 2) + w;                   // 5
-                endcase
-                5'd14:        calc_spr_w_px = (ham_alpha == 2'd0) ? (w << 2) : ((w << 1) + w); // 4 or 3
-                5'd15:        calc_spr_w_px = w << 2;                         // 4  (RGB16)
-                5'd16:        calc_spr_w_px = w << 1;                         // 2  (ARGB32)
+                6'd0:         calc_spr_w_px = w << 6;                         // 64 (CLUT1)
+                6'd1:         calc_spr_w_px = w << 5;                         // 32 (CLUT2)
+                6'd2:         calc_spr_w_px = (w << 4) + (w << 2) + w;        // 21 (CLUT3)
+                6'd3:         calc_spr_w_px = w << 4;                         // 16 (CLUT4)
+                6'd4:         calc_spr_w_px = (w << 3) + (w << 2);            // 12 (CLUT5)
+                6'd5:         calc_spr_w_px = (w << 3) + (w << 1);            // 10 (CLUT6)
+                6'd6:         calc_spr_w_px = (w << 3) + w;                   // 9  (CLUT7)
+                6'd7:         calc_spr_w_px = w << 3;                         // 8  (CLUT8)
+                6'd8:         calc_spr_w_px = w << 2;                         // 4  (RGB565)
+                6'd9:         calc_spr_w_px = w << 1;                         // 2  (ARGB32)
+                6'd16, 6'd17: calc_spr_w_px = w << 4;                         // 16 (53535353, 63436343)
+                6'd18, 6'd19: calc_spr_w_px = (w << 3) + (w << 2) + (w << 1); // 14 (5454545, 6454544)
+                6'd20, 6'd21: calc_spr_w_px = (w << 3) + (w << 2);            // 12 (655655, 646565)
+                6'd22, 6'd23,
+                6'd32:        calc_spr_w_px = (w << 3) + (w << 1);            // 10 (85865, 86666, Alpha2+63535)
+                6'd24, 6'd25,
+                6'd33, 6'd34,
+                6'd35:        calc_spr_w_px = w << 3;                         // 8  (HAM08, 12686_D, Alpha3/4)
+                6'd26:        calc_spr_w_px = (w << 2) + w;                   // 5  (16-12-12-12-12)
+                6'd27, 6'd37,
+                6'd38:        calc_spr_w_px = w << 2;                         // 4  (1616, Alpha4+12_12, Alpha4+16_8d)
+                6'd36:        calc_spr_w_px = (w << 2) + (w << 1);            // 6  (Alpha4+866)
                 default:      calc_spr_w_px = w << 3;
             endcase
         end
@@ -345,7 +324,6 @@ module sprite_engine_dma (
             avm_address            <= 32'h0;
             avm_read               <= 1'b0;
             sprite_active          <= 1'b0;
-            spr_ham_alpha          <= 2'd0;
             spr_start_line         <= 1'b0;
             stream_valid           <= 1'b0;
             stream_word64          <= 64'h0;
@@ -383,7 +361,7 @@ module sprite_engine_dma (
 
             pat_tag_valid          <= 16'd0;
             for (idx_k = 0; idx_k < 16; idx_k = idx_k + 1) begin
-                pat_tag_ptr[idx_k]   <= 32'd0;
+                pat_tag_ptr[idx_k]   <= 27'd0;
                 pat_tag_words[idx_k] <= 8'd0;
                 pat_nru[idx_k]       <= 2'd0;
             end
@@ -585,6 +563,9 @@ module sprite_engine_dma (
                             3'd2:    src_y = eval_dy >> 2;
                             3'd3:    src_y = eval_dy << 1;
                             3'd4:    src_y = eval_dy << 2;
+                            3'd5:    src_y = eval_dy << 3;
+                            3'd6:    src_y = eval_dy << 4;
+                            3'd7:    src_y = eval_dy << 5;
                             default: src_y = eval_dy;
                         endcase
                         eval_past_end     <= !eval_dy[15] && (src_y >= d_height);
@@ -592,7 +573,7 @@ module sprite_engine_dma (
                         eval_rel_y        <= d_ctrl[7] ? (d_height - 16'd1 - src_y) : src_y;
                         eval_small_sprite <= is_small_sprite;
                         eval_small_words  <= small_words_calc[7:0];
-                        eval_spr_w_px     <= calc_spr_w_px(eval_eff_w, d_fmt[4:0], d_ctrl[12:11]);
+                        eval_spr_w_px     <= calc_spr_w_px(eval_eff_w, d_fmt[5:0]);
                         pat_hit_vec_w      = pat_hit_lo & pat_hit_hi;
                         pat_hit_any       <= |pat_hit_vec_w;
                         pat_hit_slot      <= 4'd0;
@@ -619,21 +600,23 @@ module sprite_engine_dma (
 
                             sprite_active  <= 1'b1;
                             spr_x          <= d_x_pos;
-                            spr_fmt        <= d_fmt[4:0];
+                            spr_fmt        <= d_fmt[5:0];
                             spr_prio       <= d_prio;
                             spr_alpha      <= d_alpha;
                             spr_blend_mode <= d_ctrl[10:9];
                             case (d_ctrl[2:0])
-                                3'd1:    spr_x_scale <= 9'd32;
-                                3'd2:    spr_x_scale <= 9'd16;
-                                3'd3:    spr_x_scale <= 9'd128;
-                                3'd4:    spr_x_scale <= 9'd256;
-                                default: spr_x_scale <= 9'd64;
+                                3'd1:    spr_x_scale <= 12'd32;
+                                3'd2:    spr_x_scale <= 12'd16;
+                                3'd3:    spr_x_scale <= 12'd128;
+                                3'd4:    spr_x_scale <= 12'd256;
+                                3'd5:    spr_x_scale <= 12'd512;
+                                3'd6:    spr_x_scale <= 12'd1024;
+                                3'd7:    spr_x_scale <= 12'd2048;
+                                default: spr_x_scale <= 12'd64;
                             endcase
                             spr_smooth     <= d_ctrl[8];
                             spr_h_flip     <= d_ctrl[6];
                             spr_w_px       <= eval_spr_w_px;
-                            spr_ham_alpha  <= d_ctrl[12:11];
                             spr_start_line <= 1'b1;
 
                             if (eval_small_sprite) begin
@@ -763,7 +746,7 @@ module sprite_engine_dma (
                 end
 
                 S_PAT_COMMIT: begin
-                    pat_tag_ptr[pat_active_slot]   <= d_data_ptr;
+                    pat_tag_ptr[pat_active_slot]   <= d_data_ptr[31:5];
                     pat_tag_words[pat_active_slot] <= pat_req_words;
                     pat_tag_valid[pat_active_slot] <= 1'b1;
                     pat_nru[pat_active_slot]       <= 2'd1;

@@ -22,7 +22,7 @@ module sprite_engine_scaler (
     input  wire        start_line,       // Strobe at start of rendering a sprite line
     input  wire        step_en,          // Pipeline step enable (0=hold for RMW blend)
     input  wire signed [15:0] x_pos,     // Sprite X start coordinate (-32768..+32767)
-    input  wire [8:0]  x_scale,          // Q6 scale factor (64 = 1.0x, 256 = 1/4x)
+    input  wire [11:0] x_scale,          // Q6 scale factor (64 = 1.0x, 2048 = 1/32x)
     input  wire        smooth_en,        // Linear interpolation enable
     input  wire        h_flip,           // Horizontal flip enable
     input  wire [14:0] orig_w_px,        // Original width in source pixels
@@ -97,7 +97,7 @@ module sprite_engine_scaler (
     wire [8:0] box_g = {1'b0, prev_g} + {1'b0, cur_g} + 9'd1;
     wire [8:0] box_b = {1'b0, prev_b} + {1'b0, cur_b} + 9'd1;
 
-    wire [20:0] next_q6 = q6_accum + {12'd0, x_scale};
+    wire [20:0] next_q6 = q6_accum + {9'd0, x_scale};
 
     wire can_consume = (skid_count > 4'd0) && (src_px_cnt < orig_w_px) && step_en;
     reg  skid_pop;
@@ -105,9 +105,9 @@ module sprite_engine_scaler (
     always @(*) begin
         skid_pop = 1'b0;
         if (can_consume) begin
-            if (x_scale == 9'd64)
+            if (x_scale == 12'd64)
                 skid_pop = 1'b1;
-            else if (x_scale < 9'd64)
+            else if (x_scale < 12'd64)
                 skid_pop = (q6_accum[20:6] != next_q6[20:6]);
             else
                 skid_pop = 1'b1;
@@ -147,11 +147,14 @@ module sprite_engine_scaler (
             skid_count    <= 4'd0;
             q6_accum      <= 21'd0;
             cur_dst_x     <= h_flip ? (
-                (x_scale == 9'd16)  ? ($signed({orig_w_px, 2'b00}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
-                (x_scale == 9'd32)  ? ($signed({1'b0, orig_w_px, 1'b0}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
-                (x_scale == 9'd128) ? ($signed({3'b000, orig_w_px[14:1]}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
-                (x_scale == 9'd256) ? ($signed({4'b0000, orig_w_px[14:2]}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
-                                      ($signed({2'b00, orig_w_px}) + $signed({x_pos[15], x_pos}) - 17'sd1)
+                (x_scale == 12'd16)   ? ($signed({orig_w_px, 2'b00}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
+                (x_scale == 12'd32)   ? ($signed({1'b0, orig_w_px, 1'b0}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
+                (x_scale == 12'd128)  ? ($signed({3'b000, orig_w_px[14:1]}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
+                (x_scale == 12'd256)  ? ($signed({4'b0000, orig_w_px[14:2]}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
+                (x_scale == 12'd512)  ? ($signed({5'b00000, orig_w_px[14:3]}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
+                (x_scale == 12'd1024) ? ($signed({6'b000000, orig_w_px[14:4]}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
+                (x_scale == 12'd2048) ? ($signed({7'b0000000, orig_w_px[14:5]}) + $signed({x_pos[15], x_pos}) - 17'sd1) :
+                                        ($signed({2'b00, orig_w_px}) + $signed({x_pos[15], x_pos}) - 17'sd1)
             ) : $signed({x_pos[15], x_pos});
             src_px_cnt    <= 15'd0;
             dst_valid     <= 1'b0;
@@ -181,7 +184,7 @@ module sprite_engine_scaler (
             if (!step_en) begin
                 // Hold dst_valid and outputs while RMW blender finishes
             end else if (can_consume) begin
-                if (x_scale == 9'd64) begin
+                if (x_scale == 12'd64) begin
                     // 1:1 Scale Pass-through
                     dst_valid   <= dst_in_bounds;
                     dst_x       <= cur_dst_x[10:0];
@@ -193,7 +196,7 @@ module sprite_engine_scaler (
 
                     cur_dst_x   <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
                     src_px_cnt  <= src_px_cnt + 15'd1;
-                end else if (x_scale < 9'd64) begin
+                end else if (x_scale < 12'd64) begin
                     // Upscaling / Stretch with optional linear interpolation
                     dst_valid   <= dst_in_bounds;
                     dst_x       <= cur_dst_x[10:0];
@@ -224,7 +227,7 @@ module sprite_engine_scaler (
                 end else begin
                     // Downscaling / Shrink (x_scale > 64)
                     src_px_cnt <= src_px_cnt + 15'd1;
-                    if (x_scale == 9'd128) begin
+                    if (x_scale == 12'd128) begin
                         // 2:1 Box-Filter
                         if (!prev_opaque && cur_opaque) begin
                             prev_r      <= cur_r;

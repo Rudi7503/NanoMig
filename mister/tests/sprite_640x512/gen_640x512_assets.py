@@ -27,27 +27,27 @@ def main():
 
     luts = enc.build_clut_luts(pal)
 
-    # 1. All 20 formats for 96x30 overview tiles
+    # 1. All active v2 formats (0..9, 16..27) for 96x30 overview tiles
     px = tile_im.load()
     rows_96 = [[px[x, y] for x in range(96)] for y in range(30)]
-    for fmt in range(20):
+    for fmt in list(range(10)) + list(range(16, 28)):
         data = bytearray()
         for row in rows_96:
             data.extend(enc.encode_row_64(row, fmt, pal, luts))
         (OUT_DIR / f"fmt_{fmt:02d}.bin").write_bytes(data)
 
-    # 2. Small 64x30 RGB16
+    # 2. Small 64x30 RGB565 (fmt=8)
     spx = small_im.load()
     data = bytearray()
     for y in range(30):
-        data.extend(enc.encode_row_64([spx[x, y] for x in range(64)], 15, pal, luts))
+        data.extend(enc.encode_row_64([spx[x, y] for x in range(64)], 8, pal, luts))
     (OUT_DIR / "small_rgb16.bin").write_bytes(data)
 
-    # 3. Hero 128x128 RGB16
+    # 3. Hero 128x128 RGB565 (fmt=8)
     hpx = hero_crop.load()
     data = bytearray()
     for y in range(128):
-        data.extend(enc.encode_row_64([hpx[x, y] for x in range(128)], 15, pal, luts))
+        data.extend(enc.encode_row_64([hpx[x, y] for x in range(128)], 8, pal, luts))
     (OUT_DIR / "hero_128_rgb16.bin").write_bytes(data)
 
     # 4. ARGB32 horizontal alpha gradient (96x30)
@@ -126,31 +126,31 @@ def main():
         clut8_80.extend(enc.encode_row_64(row_rgb, 7, pal, luts))
     (OUT_DIR / "clut8_alpha_80.bin").write_bytes(clut8_80)
 
-    # RGB16 80x40 for Global Alpha (works on both current & updated RTL)
+    # RGB565 80x40 (fmt=8) with 0xF81F transparent corners and 0x0000 black center bar
     rgb16_80 = bytearray()
     for y in range(40):
-        row_rgb = [make_alpha_tile_rgb(x, y) for x in range(80)]
-        rgb16_80.extend(enc.encode_row_64(row_rgb, 15, pal, luts))
+        row = bytearray()
+        for x in range(80):
+            if (x < 10 and y < 10) or (x >= 70 and y >= 30):
+                code = 0xF81F  # transparent magic pink
+            elif 28 <= x < 52 and 12 <= y < 28:
+                code = 0x0000  # opaque pure black
+            else:
+                r, g, b = make_alpha_tile_rgb(x, y)
+                code = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+                if code == 0xF81F:
+                    code = 0xF81E
+            row.extend(struct.pack(">H", code))
+        rgb16_80.extend(row)
     (OUT_DIR / "rgb16_alpha_80.bin").write_bytes(rgb16_80)
 
-    # HAM-Alpha 80x40 tiles with horizontal alpha gradient (0..255)
-    ham_alpha_specs = [
-        ("ha_04_2b.bin", 8, 2),
-        ("ha_06_2b.bin", 9, 2),
-        ("ha_08_2b.bin", 10, 2),
-        ("ha_08_3b.bin", 10, 3),
-        ("ha_08_4b.bin", 10, 4),
-        ("ha_12_686_2b.bin", 11, 2),
-        ("ha_12_5555_4b.bin", 12, 4),
-        ("ha_16_12x4_4b.bin", 13, 4),
-        ("ha_16_dir_2b.bin", 14, 2),
-    ]
-    for fname, fmt, ha_bits in ham_alpha_specs:
+    # HAM-Alpha 80x40 tiles (formats 32..38) with horizontal alpha gradient (0..255)
+    for fmt in range(32, 39):
         hdata = bytearray()
         for y in range(40):
             row_rgb = [make_alpha_tile_rgb(x, y) for x in range(80)]
-            hdata.extend(enc.encode_row_64(row_rgb, fmt, pal, luts, alpha_row=alpha_grad, ham_alpha_bits=ha_bits))
-        (OUT_DIR / fname).write_bytes(hdata)
+            hdata.extend(enc.encode_row_64(row_rgb, fmt, pal, luts, alpha_row=alpha_grad))
+        (OUT_DIR / f"ha_{fmt:02d}.bin").write_bytes(hdata)
 
     print("Generated bins/ successfully.")
 
