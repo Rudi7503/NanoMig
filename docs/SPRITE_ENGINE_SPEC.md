@@ -64,35 +64,35 @@ In `c0_ham_from_setup.rpt` (Slow 1100mV 100C) hatte der bisherige Playfield-Deco
 
 ---
 
-## 3. Die 17 festgelegten 256-Bit-Burst-Formate (CLUT 1..8 Bit, HAM, RGB16, ARGB32)
+## 3. Die 20 festgelegten 64-Bit-Container-Formate (CLUT 1..8 Bit, HAM, RGB16, ARGB32) & HAM-Alpha
 
-Die minimale Sprite-Breite (und das Zeilen-Raster) im RAM ist auf **`4 × 64 Bit = 256 Bit` (32 Bytes)** festgelegt.  
-Dadurch nutzt jeder DMA-Lesezugriff mit **`BURSTCNT = 4`** den physischen **DDR3-BL8-Burst** (32-Bit DDR3 × 8 = 256 Bit) zu **100 %** aus und liefert in 4 aufeinanderfolgenden `clk_114`-Takten **8 bis 256 Pixel auf einen Schlag**:
+Auf dem Tang Console 138K (`85,59 MHz`) arbeitet der Pixel-Unpacker mit selbstständigen **64-Bit-Big-Endian-Containern** (8 Bytes pro Wort; `WIDTH` in `+$0A` zählt 64-Bit-Wörter pro Zeile).  
+Für den **Pattern-Cache** (`[31:5]`-Tag-Vergleich) und Burst-Prefetch (`P2_SPR`) müssen Descriptor-Listen und Sprite-Daten weiterhin **32-Byte-aligned** im RAM liegen.
 
-| `FORMAT` | Name im Konverter | Typ / Modus | Pixel / 256-Bit-Burst | Füllbits am Ende des Bursts (LSB) |
+| `FORMAT` | Name | Typ / Modus | Pixel / 64-Bit-Wort (`HAM_ALPHA=0`) | Pixel / 64-Bit-Wort (`2b` / `3b` / `4b` HAM-Alpha) |
 | :---: | :--- | :--- | :---: | :--- |
-| **`0`** | `FMT_CLUT01` | 1-Bit CLUT (2 Farben) | **256 px** | **0 Füllbits** |
-| **`1`** | `FMT_CLUT02` | 2-Bit CLUT (4 Farben) | **128 px** | **0 Füllbits** |
-| **`2`** | `FMT_CLUT03` | 3-Bit CLUT (8 Farben) | **85 px** | **1 Füllbit** (`Bit [0]`) |
-| **`3`** | `FMT_CLUT04` | 4-Bit CLUT (16 Farben) | **64 px** | **0 Füllbits** |
-| **`4`** | `FMT_CLUT05` | 5-Bit CLUT (32 Farben) | **51 px** | **1 Füllbit** (`Bit [0]`) |
-| **`5`** | `FMT_CLUT06` | 6-Bit CLUT (64 Farben / EHB) | **42 px** | **4 Füllbits** (`Bits [3:0]`) |
-| **`6`** | `FMT_CLUT07` | 7-Bit CLUT (128 Farben) | **36 px** | **4 Füllbits** (`Bits [3:0]`) |
-| **`7`** | `FMT_CLUT08` | 8-Bit CLUT (256 Farben) | **32 px** | **0 Füllbits** |
-| **`8`** | `FMT_HAM04_64` | HAM04 (`4-4-4-4...`) | **64 px** | **0 Füllbits** |
-| **`9`** | `FMT_HAM06_03_64` | HAM06 (`6-3-4-3-6-3-4-3`) | **64 px** | **0 Füllbits** |
-| **`10`** | `FMT_HAM08_32` | HAM08 (`8-8-8-8`) | **32 px** | **0 Füllbits** |
-| **`11`** | `FMT_HAM12_12_686` | HAM12 (`12-6-8-6`) | **32 px** | **0 Füllbits** |
-| **`12`** | `FMT_HAM12_12_5555` | HAM12 (`12-5-5-5-5`) | **40 px** | **0 Füllbits** |
-| **`13`** | `FMT_HAM16_12X4` | HAM16 (`16-12-12-12-12`) | **20 px** | **0 Füllbits** |
-| **`14`** | `FMT_HAM16_DIRECT` | Reines HAM16 (`16-16`) | **16 px** | **0 Füllbits** |
-| **`15`** | `FMT_RGB16` | Direct HighColor (`RGB565` / `RGB555`) | **16 px** | **0 Füllbits** |
-| **`16`** | `FMT_ARGB32` | Direct TrueColor (`ARGB8888` mit Alpha) | **8 px** | **0 Füllbits** |
-| **`17`** | `FMT_HAM12_5D` | `HAM12 12_5555_DELTA` (`ham5delta`) | **40 px** | **0 Füllbits** |
-| **`18`** | `FMT_HAM12_686_D` | `HAM12 12_686_DELTA` (`ham6delta/ham8delta`) | **32 px** | **0 Füllbits** |
-| **`19`** | `FMT_HAM08_D` | `HAM08_DELTA` (`ham8delta` Turboturbo) | **32 px** | **0 Füllbits** |
+| **`0`** | `FMT_CLUT01` | 1-Bit CLUT (2 Farben) | **64 px** | — (Global Alpha `+$0D`) |
+| **`1`** | `FMT_CLUT02` | 2-Bit CLUT (4 Farben) | **32 px** | — (Global Alpha `+$0D`) |
+| **`2`** | `FMT_CLUT03` | 3-Bit CLUT (8 Farben) | **21 px** | — (Global Alpha `+$0D`) |
+| **`3`** | `FMT_CLUT04` | 4-Bit CLUT (16 Farben) | **16 px** | — (Global Alpha `+$0D`) |
+| **`4`** | `FMT_CLUT05` | 5-Bit CLUT (32 Farben) | **12 px** | — (Global Alpha `+$0D`) |
+| **`5`** | `FMT_CLUT06` | 6-Bit CLUT (64 Farben / EHB) | **10 px** | — (Global Alpha `+$0D`) |
+| **`6`** | `FMT_CLUT07` | 7-Bit CLUT (128 Farben) | **9 px** | — (Global Alpha `+$0D`) |
+| **`7`** | `FMT_CLUT08` | 8-Bit CLUT (256 Farben) | **8 px** | — (Global Alpha `+$0D`) |
+| **`8`** | `FMT_HAM04_64` | HAM04 (`4-4-4-4...`) | **16 px** | **10 / 9 / 8 px** |
+| **`9`** | `FMT_HAM06_03_64` | HAM06 (`6-3-4-3...`) | **16 px** | **10 / 8 / 8 px** |
+| **`10`** | `FMT_HAM08_32` | HAM08 (`8-8-8-8`) | **8 px** | **6 / 5 / 5 px** |
+| **`11`** | `FMT_HAM12_12_686` | HAM12 (`12-6-8-6`) | **8 px** | **6 / 5 / 5 px** |
+| **`12`** | `FMT_HAM12_12_5555` | HAM12 (`12-5-5-5-5`) | **10 px** | **7 / 6 / 5 px** |
+| **`13`** | `FMT_HAM16_12X4` | HAM16 (`16-12-12-12-12`) | **5 px** | **4 / 4 / 3 px** |
+| **`14`** | `FMT_HAM16_DIRECT` | Reines HAM16 (`16-16`) | **4 px** | **3 / 3 / 3 px** |
+| **`15`** | `FMT_RGB16` | Direct HighColor (`RGB565`) | **4 px** | — (Global Alpha `+$0D`) |
+| **`16`** | `FMT_ARGB32` | Direct TrueColor (`ARGB8888`) | **2 px** | — (Per-Pixel `code[31:24]`) |
+| **`17`** | `FMT_HAM12_5D` | `HAM12 12_5555_DELTA` | **10 px** | **7 / 6 / 5 px** |
+| **`18`** | `FMT_HAM12_686_D` | `HAM12 12_686_DELTA` | **8 px** | **6 / 5 / 5 px** |
+| **`19`** | `FMT_HAM08_D` | `HAM08_DELTA` | **8 px** | **6 / 5 / 5 px** |
 
-*(Werte `FORMAT >= 20` sind als ungültig/Reserve definiert und führen zum deterministischen Überspringen des Sprites ohne DMA-Zugriff).*
+*(Bei aktivem `CTRL[12:11] = HAM_ALPHA != 00` steht vor jedem Pixel-Code ein 2-, 3- oder 4-Bit-Alpha-Präfix im 64-Bit-Wort; `0` wird intern auf `0..255` skaliert: `2b` → `{a,a,a,a}`, `3b` → `{a,a,a[2:1]}`, `4b` → `{a,a}`. Werte `FORMAT >= 20` werden übersprungen.)*
 
 ### 3.1 Exakte Bit-Definition der erweiterten Formate (`HAM12`, `HAM16`, `RGB16`, `ARGB32`)
 
@@ -226,9 +226,9 @@ Beim Schreiben in den Zeilenbuffer liest die Hardware die Zielfarbe $D = \{R_d, 
     * Modus `11` (Alpha): Schreibt $C_{\text{out}} = \lfloor \frac{\alpha \cdot S}{256} \rfloor$ (bzw. bei $\alpha = 255$ gesättigt exakt $S$). Ist $\alpha = 0$, gilt `WE = 0`.
   * **Endpunkt-Sättigung bei $\alpha = 255$:** Wenn $\alpha == 255$, wird ohne Rundungsverlust exakt $S$ geschrieben ($C_{\text{out}} = S$).
   * **Herkunft des Alpha-Werts ($\alpha$):**
-    * Bei **`FORMAT 16` (`ARGB8888`)**: Direkt per Pixel aus `code[31:24]` (echtes Per-Pixel-Alpha).
-    * Bei **`FORMAT 13..15`**: Aus dem Feld `ALPHA[7:0]` (Descriptor-Byte Offset `+$0D`, das bei palettenfreien Formaten frei ist).
-    * Bei **`FORMAT 0..12`**: Enthalten Palettenanker (`PAL_OFFSET` liegt auf Byte `+$0D`). Für diese Formate ist Byte `+$0D` als `PAL_OFFSET` reserviert; Modus `11` verwendet für diese Formate den Standardwert $\alpha = 255$ (oder ein globales Register).
+    * Bei **`FORMAT 16` (`ARGB8888`)**: Direkt per Pixel aus `code[31:24]` (echtes 8-Bit-Per-Pixel-Alpha).
+    * Bei **`HAM` (`FORMAT 8..14, 17..19`) mit `CTRL[12:11] != 00` (`HAM-Alpha`)**: Aus dem 2-, 3- oder 4-Bit-Alpha-Präfix vor jedem HAM-Pixel, auf 8 Bit gespiegelt (`2b`, `3b`, `4b`).
+    * Bei **allen übrigen Formaten (`CLUT 0..7`, `RGB16 15` sowie `HAM` mit `CTRL[12:11] == 00`)**: Aus dem Feld `ALPHA[7:0]` (Descriptor-Byte Offset `+$0D`, Global Alpha `0..255`).
 
 ### 5.3 Mischen NACH dem fertigen 24-Bit-Amiga-Bild (4 Ebenen über `PRIO[7:6]`)
 Das Mischen erfolgt **ganz am Ende von [`denise.v`](../mister/rtl/denise.v#L532)** nach dem fertigen 24-Bit-Amiga-Bild (`amiga_rgb[23:0]`):
@@ -262,11 +262,11 @@ Alle 16-Bit- und 32-Bit-Felder sind zu 100 % natürlich auf geraden Adressen aus
 | Offset | Bits | Typ | Feldname | Beschreibung |
 | :---: | :---: | :---: | :--- | :--- |
 | `+$08` | `[63:48]` | `uint16` | **`HEIGHT`** | **Echte 16-Bit Quellhöhe** (`1 .. 2047` Zeilen; **`0` = Sentinel / Listenende!**). |
-| `+$0A` | `[47:40]` | `uint8` | **`WIDTH`** | Quellbreite in **256-Bit (32-Byte) Bursts** (`1 .. 64` Bursts = 8 bis 4096 Quellpixel; `0` = No-Op; Werte `> 64` werden auf `64` geklemmt). |
-| `+$0B` | `[39:32]` | `uint8` | **`FORMAT`** | **Echtes 8-Bit-Format (`0 .. 16`)**: `0..7` = CLUT 1..8 Bit, `8..14` = HAM, `15` = RGB16 Direct, `16` = ARGB32 Direct. |
+| `+$0A` | `[47:40]` | `uint8` | **`WIDTH`** | Quellbreite in **64-Bit-Wörtern (8 Bytes)** pro Zeile (`1 .. 255`; `0` = No-Op). |
+| `+$0B` | `[39:32]` | `uint8` | **`FORMAT`** | **Echtes 8-Bit-Format (`0 .. 19`)**: `0..7` = CLUT 1..8 Bit, `8..14` & `17..19` = HAM / Delta-HAM, `15` = RGB16 Direct, `16` = ARGB32 Direct. |
 | `+$0C` | `[31:24]` | `uint8` | **`PRIO`** | 8-Bit Priorität (`0` = dieses Sprite überspringen/unsichtbar; `1 .. 255` = aktiv). |
-| `+$0D` | `[23:16]` | `uint8` | **`ALPHA`** | Für Formate `0..12`: Paletten-Offset (`PAL_OFFSET`).<br>Für palettenfreie Formate `13..16`: Globaler Alpha-Wert (`0..255`) für `BLEND_MODE = 11`. Bei `FORMAT 16` (`ARGB8888`) dominiert das Per-Pixel-Alpha `code[31:24]`. |
-| `+$0E` | `[15:0]`  | `uint16` | **`CTRL`** | **Steuerwort (Flags, Blend-Mode & 2er-Potenz Skalierung)**:<br>• `Bits [2:0]`: `X_SCALE` (`0`=1x, `1`=2x, `2`=4x, `3`=1/2, `4`=1/4)<br>• `Bits [5:3]`: `Y_SCALE` (`0`=1x, `1`=2x, `2`=4x, `3`=1/2, `4`=1/4)<br>• `Bit 6`: `H_FLIP` (Horizontal spiegeln)<br>• `Bit 7`: `V_FLIP` (Vertikal spiegeln)<br>• `Bit 8`: `SMOOTH_X` (24-Bit lineare Farbglättung)<br>• `Bits [10:9]`: `BLEND_MODE` (`00` Opak, `01` Additiv, `10` 50/50, `11` Alpha)<br>• `Bit 11`: `PRIO_GE` (`>=` statt `>` bei Prioritätsgleichstand)<br>• `Bits [15:12]`: Reserviert (`0`). |
+| `+$0D` | `[23:16]` | `uint8` | **`ALPHA`** | Globaler 8-Bit-Alpha-Wert (`0..255`) für `BLEND_MODE = 11` bei `CLUT 0..7`, `RGB16 15` und `HAM` ohne `HAM_ALPHA`. Bei `ARGB32` dominiert `code[31:24]`, bei aktivem `HAM_ALPHA` das Per-Pixel-Alpha-Präfix. |
+| `+$0E` | `[15:0]`  | `uint16` | **`CTRL`** | **Steuerwort (Flags, Blend-Mode, HAM-Alpha & Skalierung)**:<br>• `Bits [2:0]`: `X_SCALE` (`0`=1x, `1`=2x, `2`=4x, `3`=1/2, `4`=1/4)<br>• `Bits [5:3]`: `Y_SCALE` (`0`=1x, `1`=2x, `2`=4x, `3`=1/2, `4`=1/4)<br>• `Bit 6`: `H_FLIP` (Horizontal spiegeln)<br>• `Bit 7`: `V_FLIP` (Vertikal spiegeln)<br>• `Bit 8`: `SMOOTH_X` (24-Bit lineare Farbglättung)<br>• `Bits [10:9]`: `BLEND_MODE` (`00` Opak, `01` Additiv, `10` 50/50, `11` Alpha)<br>• `Bits [12:11]`: `HAM_ALPHA` (`00`=Global/Pass, `01`=2-Bit, `10`=3-Bit, `11`=4-Bit Per-Pixel-Alpha für HAM)<br>• `Bits [15:13]`: Reserviert (`0`).<br>*(Hinweis: `SPR_CTRL[3]` auf `$DFF824` aktiviert `y_sorted_en` für den 512-Slot-Ringpuffer mit `Y`-Early-Out und Hintergrund-Prefetch).* |
 
 ### 68000 Sortier-Konvention
 Die Descriptoren müssen aufsteigend nach `Y_POS` vorliegen. Da Koordinaten vorzeichenbehaftet sind (`int16`), darf auf dem 68000 kein unsigned Longword-Vergleich erfolgen (zudem existiert `CMP.L (A0), (A1)` auf dem 68000 nicht). Ein sauberer M68K-Sortierschritt vergleicht vorzeichenbehaftete Wörter:

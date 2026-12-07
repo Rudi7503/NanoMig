@@ -554,7 +554,7 @@ module sprite_engine (
                     5'd0, 5'd1, 5'd2, 5'd3,
                     5'd4, 5'd5, 5'd6, 5'd7: begin
                         dec_ham31     <= {1'b1, 6'd0, dec_pal_data};
-                        dec_in_alpha  <= 8'hFF;
+                        dec_in_alpha  <= spr_alpha;
                         dec_in_opaque <= 1'b1;
                     end
                     5'd16: begin // ARGB32
@@ -576,7 +576,7 @@ module sprite_engine (
                                 s0_raw_code[1] ? 10'sd8 : -10'sd8,
                                 s0_raw_code[0] ? 10'sd8 : -10'sd8};
                         end
-                        dec_in_alpha  <= 8'hFF;
+                        dec_in_alpha  <= spr_alpha;
                         dec_in_opaque <= 1'b1;
                     end
                     5'd9: begin // HAM06 (6, 3, 4, 3)
@@ -612,7 +612,7 @@ module sprite_engine (
                                     s0_raw_code[0] ? 10'sd8 : -10'sd8};
                             end
                         end
-                        dec_in_alpha  <= 8'hFF;
+                        dec_in_alpha  <= spr_alpha;
                         dec_in_opaque <= 1'b1;
                     end
                     5'd10: begin // HAM08
@@ -628,7 +628,7 @@ module sprite_engine (
                                     ham_scale_s10(ham_two_delta(s0_raw_code[1:0]), m08)};
                             end
                         end
-                        dec_in_alpha  <= 8'hFF;
+                        dec_in_alpha  <= spr_alpha;
                         dec_in_opaque <= 1'b1;
                     end
                     5'd11: begin // HAM12 (12-6-8-6)
@@ -709,7 +709,7 @@ module sprite_engine (
                                 end
                             end
                         end
-                        dec_in_alpha  <= 8'hFF;
+                        dec_in_alpha  <= spr_alpha;
                         dec_in_opaque <= 1'b1;
                     end
                     5'd13: begin // HAM16 (12x4)
@@ -743,7 +743,7 @@ module sprite_engine (
                                 end
                             end
                         end
-                        dec_in_alpha  <= 8'hFF;
+                        dec_in_alpha  <= spr_alpha;
                         dec_in_opaque <= 1'b1;
                     end
                     5'd14: begin // HAM16 Direct
@@ -759,7 +759,7 @@ module sprite_engine (
                                     ham_scale_s10({s0_raw_code[4], s0_raw_code[4:0]}, m14)};
                             end
                         end
-                        dec_in_alpha  <= 8'hFF;
+                        dec_in_alpha  <= spr_alpha;
                         dec_in_opaque <= 1'b1;
                     end
                     5'd17: begin // HAM12_5D
@@ -778,7 +778,7 @@ module sprite_engine (
                                     ham_scale_s10(s0_raw_code[0] ? 3'sd1 : -3'sd1, m5)};
                             end
                         end
-                        dec_in_alpha  <= 8'hFF;
+                        dec_in_alpha  <= spr_alpha;
                         dec_in_opaque <= 1'b1;
                     end
                     5'd18: begin // HAM12_686_D
@@ -806,7 +806,7 @@ module sprite_engine (
                                     ham_scale_s10(ham_two_delta(s0_raw_code[1:0]), m8)};
                             end
                         end
-                        dec_in_alpha  <= 8'hFF;
+                        dec_in_alpha  <= spr_alpha;
                         dec_in_opaque <= 1'b1;
                     end
                     5'd19: begin // HAM08_D
@@ -818,12 +818,12 @@ module sprite_engine (
                                 ham_scale_s10(ham_two_delta(s0_raw_code[3:2]), m8p),
                                 ham_scale_s10(ham_two_delta(s0_raw_code[1:0]), m8p)};
                         end
-                        dec_in_alpha  <= 8'hFF;
+                        dec_in_alpha  <= spr_alpha;
                         dec_in_opaque <= 1'b1;
                     end
                     default: begin
                         dec_ham31     <= {1'b1, 6'd0, dec_pal_data};
-                        dec_in_alpha  <= 8'hFF;
+                        dec_in_alpha  <= spr_alpha;
                         dec_in_opaque <= (s0_raw_code[7:0] != 8'h00);
                     end
                 endcase

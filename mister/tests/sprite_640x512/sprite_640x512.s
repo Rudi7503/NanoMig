@@ -129,9 +129,9 @@ Start:
                 JSR     _LVOSetAPen(A6)
                 LEA     sc_RastPort(A2),A1
                 MOVE.L  #220,D0
-                MOVE.L  #382,D1
+                MOVE.L  #182,D1
                 MOVE.L  #488,D2
-                MOVE.L  #418,D3
+                MOVE.L  #216,D3
                 JSR     _LVORectFill(A6)
 
                 ; Draw cyan header & white labels
@@ -197,14 +197,84 @@ Start:
                 BTST    #6,$BFE001              ; LMB = Exit
                 BEQ     .done_demo
                 BTST    #2,$DFF016              ; RMB (active low bit 10 of POTGOR -> bit 2 of $DFF016)
-                BEQ.S   .start_phase2
+                BEQ.S   .start_alpha
                 DBF     D7,.wait_10s
+
+                ; --- PHASE 1.5: 10 Seconds (500 PAL fields) Alpha & Blend Overview ---
+.start_alpha:
+                BSR     WaitRmbRelease
+                MOVE.W  #0,SPR_CTRL
+
+                ; Clear screen area (0,0..639,255 -> pen 0)
+                MOVE.L  GfxBase,A6
+                LEA     sc_RastPort(A2),A1
+                MOVEQ   #0,D0
+                JSR     _LVOSetAPen(A6)
+                LEA     sc_RastPort(A2),A1
+                MOVEQ   #0,D0
+                MOVEQ   #0,D1
+                MOVE.L  #639,D2
+                MOVE.L  #255,D3
+                JSR     _LVORectFill(A6)
+
+                ; Draw cyan header & white labels for Alpha Overview
+                LEA     sc_RastPort(A2),A1
+                MOVEQ   #2,D0
+                JSR     _LVOSetAPen(A6)
+                LEA     sc_RastPort(A2),A1
+                MOVEQ   #16,D0
+                MOVEQ   #14,D1
+                JSR     _LVOMove(A6)
+                LEA     sc_RastPort(A2),A1
+                LEA     TxtAlphaTitle,A0
+                MOVEQ   #TxtAlphaTitleEnd-TxtAlphaTitle,D0
+                JSR     _LVOText(A6)
+
+                MOVEQ   #1,D0
+                LEA     sc_RastPort(A2),A1
+                JSR     _LVOSetAPen(A6)
+
+                LEA     AlphaLabelTable,A3
+.albl_loop:
+                MOVE.W  (A3)+,D0
+                BMI.S   .albl_done
+                MOVE.W  (A3)+,D1
+                MOVE.W  (A3)+,D4
+                MOVE.L  (A3)+,A4
+                EXT.L   D0
+                EXT.L   D1
+                LEA     sc_RastPort(A2),A1
+                JSR     _LVOMove(A6)
+                LEA     sc_RastPort(A2),A1
+                MOVE.L  A4,A0
+                MOVEQ   #0,D0
+                MOVE.W  D4,D0
+                JSR     _LVOText(A6)
+                BRA.S   .albl_loop
+.albl_done:
+
+                LEA     AlphaDescriptors,A0
+                MOVE.L  A0,D0
+                SWAP    D0
+                MOVE.W  D0,SPR_LIST_PTR_HI
+                SWAP    D0
+                MOVE.W  D0,SPR_LIST_PTR_LO
+                MOVE.W  #$0001,SPR_CTRL
+
+                MOVE.W  #500-1,D7
+.wait_alpha_10s:
+                BSR     WaitField
+                BTST    #6,$BFE001              ; LMB = Exit
+                BEQ     .done_demo
+                BTST    #2,$DFF016              ; RMB = Skip to Format 00
+                BEQ.S   .start_phase2
+                DBF     D7,.wait_alpha_10s
 
                 ; --- PHASE 2: 20 x 5 Seconds Full 640x512 Interlace Formats ---
 .start_phase2:
                 BSR     WaitRmbRelease
 
-                ; Clear screen area below header once (0,20..639,511 -> pen 0)
+                ; Clear screen area below header once (0,20..639,255 -> pen 0)
                 MOVE.L  GfxBase,A6
                 LEA     sc_RastPort(A2),A1
                 MOVEQ   #0,D0
@@ -213,7 +283,7 @@ Start:
                 MOVEQ   #0,D0
                 MOVEQ   #20,D1
                 MOVE.L  #639,D2
-                MOVE.L  #511,D3
+                MOVE.L  #255,D3
                 JSR     _LVORectFill(A6)
 
                 MOVEQ   #0,D5                   ; D5 = format index (0..19)
@@ -358,24 +428,17 @@ Start:
 
 .patched:
 
-                ; Display for 5 seconds (250 PAL fields) with Even/Odd LOF field swap
-                MOVE.W  #250-1,D7
-.wait_5s:
-                BSR     WaitField
-                MOVE.W  VPOSR,D0
-                BTST    #15,D0                  ; LOF bit
-                BNE.S   .use_even
-                LEA     OddDescLeft,A0
-                BRA.S   .set_ptr
-.use_even:
+                ; Display for 5 seconds (250 PAL fields) in 640x256 non-interlace
                 LEA     EvenDescLeft,A0
-.set_ptr:
                 MOVE.L  A0,D0
                 SWAP    D0
                 MOVE.W  D0,SPR_LIST_PTR_HI
                 SWAP    D0
                 MOVE.W  D0,SPR_LIST_PTR_LO
 
+                MOVE.W  #250-1,D7
+.wait_5s:
+                BSR     WaitField
                 BTST    #6,$BFE001              ; LMB = Exit
                 BEQ.S   .done_demo
                 BTST    #2,$DFF016              ; RMB = Skip to next format
@@ -472,9 +535,9 @@ BufPtr:         DC.L    0
 FileHandle:     DC.L    0
 
 NewScreenDef:
-                DC.W    0,0,640,512,2           ; Left, Top, Width, Height, Depth=2
+                DC.W    0,0,640,256,2           ; Left, Top, Width, Height, Depth=2
                 DC.B    0,1
-                DC.W    $8004                   ; V_HIRES | V_LACE
+                DC.W    $8000                   ; V_HIRES (no V_LACE)
                 DC.W    $010F                   ; CUSTOMSCREEN | SCREENQUIET
                 DC.L    0,0,0,0
 
@@ -492,6 +555,18 @@ TxtR5:          DC.B    "H_FLIP  V_FLIP  HV_FLIP ADD     50/50   8bAlpha BG-Prio
 TxtR5End:
 TxtHero:        DC.B    "HERO 128x128"
 TxtHeroEnd:
+
+TxtAlphaTitle:  DC.B    "NanoMig Sprite Engine 640x256 - Alpha & Blend (10s) [RMB/LMB]"
+TxtAlphaTitleEnd:
+TxtAR1:         DC.B    "H04+2b    H06+2b    H08+2b    H08+3b    H08+4b"
+TxtAR1End:
+TxtAR2:         DC.B    "H12_686+2 H12_555+4 H16_12x+4 H16_DIR+2 ARGB32 8b"
+TxtAR2End:
+TxtAR3:         DC.B    "RGB16 A=0 RGB16 128 RGB16 255 CLUT8 50  CLUT8 ADD"
+TxtAR3End:
+TxtAR4:         DC.B    "Left->Right: Alpha 0..255 over Checkerboard (prio=$40/$C0)"
+TxtAR4End:
+                EVEN
 
 FN00:           DC.B    "Format 00/19: CLUT1 (1bpp) - 640x512 Interlace [RMB=Next LMB=Exit]"
 FN00E:
@@ -578,18 +653,29 @@ FmtNameTable:
                 DC.W    FN19E-FN19,40
 
 LabelTable:
-                DC.W    16,32,TxtR1End-TxtR1
+                DC.W    16,24,TxtR1End-TxtR1
                 DC.L    TxtR1
-                DC.W    16,112,TxtR2End-TxtR2
+                DC.W    16,58,TxtR2End-TxtR2
                 DC.L    TxtR2
-                DC.W    16,192,TxtR3End-TxtR3
+                DC.W    16,98,TxtR3End-TxtR3
                 DC.L    TxtR3
-                DC.W    16,272,TxtR4End-TxtR4
+                DC.W    16,138,TxtR4End-TxtR4
                 DC.L    TxtR4
-                DC.W    16,360,TxtR5End-TxtR5
+                DC.W    16,178,TxtR5End-TxtR5
                 DC.L    TxtR5
-                DC.W    496,192,TxtHeroEnd-TxtHero
+                DC.W    496,98,TxtHeroEnd-TxtHero
                 DC.L    TxtHero
+                DC.W    -1
+
+AlphaLabelTable:
+                DC.W    16,30,TxtAR1End-TxtAR1
+                DC.L    TxtAR1
+                DC.W    16,88,TxtAR2End-TxtAR2
+                DC.L    TxtAR2
+                DC.W    16,146,TxtAR3End-TxtAR3
+                DC.L    TxtAR3
+                DC.W    16,212,TxtAR4End-TxtAR4
+                DC.L    TxtAR4
                 DC.W    -1
 
                 CNOP    0,32
@@ -866,6 +952,144 @@ AllDescriptors:
                 DC.W    0
 
                 CNOP    0,32
+AlphaDescriptors:
+                ; --- Row 1 (vpos=78, y=34..73): Checkerboard BG ($40) + HAM04/06/08 Alpha (2x X-scale) ---
+                DC.W    78,180
+                DC.L    BinBgChecker
+                DC.W    40
+                DC.B    40,7,$40,$00
+                DC.W    $0001
+
+                DC.W    78,820
+                DC.L    BinBgCheckerR
+                DC.W    40
+                DC.B    24,7,$40,$00
+                DC.W    $0001
+
+                DC.W    78,212
+                DC.L    BinHA04_2b
+                DC.W    40
+                DC.B    8,8,$C0,$00
+                DC.W    $0E01
+
+                DC.W    78,404
+                DC.L    BinHA06_2b
+                DC.W    40
+                DC.B    8,9,$C0,$00
+                DC.W    $0E01
+
+                DC.W    78,596
+                DC.L    BinHA08_2b
+                DC.W    40
+                DC.B    14,10,$C0,$00
+                DC.W    $0E01
+
+                DC.W    78,788
+                DC.L    BinHA08_3b
+                DC.W    40
+                DC.B    16,10,$C0,$00
+                DC.W    $1601
+
+                DC.W    78,980
+                DC.L    BinHA08_4b
+                DC.W    40
+                DC.B    16,10,$C0,$00
+                DC.W    $1E01
+
+                ; --- Row 2 (vpos=136, y=92..131): Checkerboard BG ($40) + HAM12/16 Alpha + ARGB32 8b ---
+                DC.W    136,180
+                DC.L    BinBgChecker
+                DC.W    40
+                DC.B    40,7,$40,$00
+                DC.W    $0001
+
+                DC.W    136,820
+                DC.L    BinBgCheckerR
+                DC.W    40
+                DC.B    24,7,$40,$00
+                DC.W    $0001
+
+                DC.W    136,212
+                DC.L    BinHA12_686_2b
+                DC.W    40
+                DC.B    14,11,$C0,$00
+                DC.W    $0E01
+
+                DC.W    136,404
+                DC.L    BinHA12_5555_4b
+                DC.W    40
+                DC.B    16,12,$C0,$00
+                DC.W    $1E01
+
+                DC.W    136,596
+                DC.L    BinHA16_12x4_4b
+                DC.W    40
+                DC.B    27,13,$C0,$00
+                DC.W    $1E01
+
+                DC.W    136,788
+                DC.L    BinHA16_DIR_2b
+                DC.W    40
+                DC.B    27,14,$C0,$00
+                DC.W    $0E01
+
+                DC.W    136,980
+                DC.L    BinArgbAlpha80
+                DC.W    40
+                DC.B    40,16,$C0,$00
+                DC.W    $0601
+
+                ; --- Row 3 (vpos=194, y=150..189): Checkerboard BG ($40) + CLUT8 Global Alpha / 50-50 / ADD ---
+                DC.W    194,180
+                DC.L    BinBgChecker
+                DC.W    40
+                DC.B    40,7,$40,$00
+                DC.W    $0001
+
+                DC.W    194,820
+                DC.L    BinBgCheckerR
+                DC.W    40
+                DC.B    24,7,$40,$00
+                DC.W    $0001
+
+                DC.W    194,212
+                DC.L    BinRgb16Alpha80
+                DC.W    40
+                DC.B    20,15,$C0,$00
+                DC.W    $0601
+
+                DC.W    194,404
+                DC.L    BinRgb16Alpha80
+                DC.W    40
+                DC.B    20,15,$C0,$80
+                DC.W    $0601
+
+                DC.W    194,596
+                DC.L    BinRgb16Alpha80
+                DC.W    40
+                DC.B    20,15,$C0,$FF
+                DC.W    $0601
+
+                DC.W    194,788
+                DC.L    BinClut8Alpha80
+                DC.W    40
+                DC.B    10,7,$C0,$00
+                DC.W    $0401
+
+                DC.W    194,980
+                DC.L    BinClut8Alpha80
+                DC.W    40
+                DC.B    10,7,$C0,$00
+                DC.W    $0201
+
+                ; Sentinel
+                DC.W    0,0
+                DC.L    0
+                DC.W    0
+                DC.B    0,0,0,0
+                DC.W    0
+
+                CNOP    0,32
 BinFmt00:       INCBIN  "bins/fmt_00.bin"
                 CNOP    0,32
 BinFmt01:       INCBIN  "bins/fmt_01.bin"
@@ -911,3 +1135,31 @@ BinArgbAlpha:   INCBIN  "bins/argb32_alpha.bin"
 BinSmall16:     INCBIN  "bins/small_rgb16.bin"
                 CNOP    0,32
 BinHero128:     INCBIN  "bins/hero_128_rgb16.bin"
+                CNOP    0,32
+BinBgChecker:   INCBIN  "bins/bg_checker_clut8.bin"
+                CNOP    0,32
+BinBgCheckerR:  INCBIN  "bins/bg_checker_right.bin"
+                CNOP    0,32
+BinRgb16Alpha80: INCBIN "bins/rgb16_alpha_80.bin"
+                CNOP    0,32
+BinArgbAlpha80: INCBIN  "bins/argb32_alpha_80.bin"
+                CNOP    0,32
+BinClut8Alpha80: INCBIN "bins/clut8_alpha_80.bin"
+                CNOP    0,32
+BinHA04_2b:     INCBIN  "bins/ha_04_2b.bin"
+                CNOP    0,32
+BinHA06_2b:     INCBIN  "bins/ha_06_2b.bin"
+                CNOP    0,32
+BinHA08_2b:     INCBIN  "bins/ha_08_2b.bin"
+                CNOP    0,32
+BinHA08_3b:     INCBIN  "bins/ha_08_3b.bin"
+                CNOP    0,32
+BinHA08_4b:     INCBIN  "bins/ha_08_4b.bin"
+                CNOP    0,32
+BinHA12_686_2b: INCBIN  "bins/ha_12_686_2b.bin"
+                CNOP    0,32
+BinHA12_5555_4b: INCBIN "bins/ha_12_5555_4b.bin"
+                CNOP    0,32
+BinHA16_12x4_4b: INCBIN "bins/ha_16_12x4_4b.bin"
+                CNOP    0,32
+BinHA16_DIR_2b: INCBIN  "bins/ha_16_dir_2b.bin"
