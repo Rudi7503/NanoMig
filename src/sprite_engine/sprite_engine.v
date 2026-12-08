@@ -428,23 +428,39 @@ module sprite_engine (
         endcase
     endfunction
 
-    reg [2:0] next_sub_px_cnt;
+    reg [6:0] line_px_per_w;
+    reg [2:0] line_sub_max;
+    reg [1:0] line_ham_alpha;
+    reg [2:0] line_ham_alpha_bits;
+    reg [5:0] line_first_bw;
+    reg [5:0] line_first_shift;
+
+    reg [2:0] start_sub_max_comb;
     always @(*) begin
         case (spr_fmt)
             6'd16, 6'd33,
-            6'd35, 6'd38: next_sub_px_cnt = (sub_px_cnt == 3'd1) ? 3'd0 : (sub_px_cnt + 3'd1);
-            6'd20, 6'd36: next_sub_px_cnt = (sub_px_cnt == 3'd2) ? 3'd0 : (sub_px_cnt + 3'd1);
+            6'd35, 6'd38: start_sub_max_comb = 3'd1;
+            6'd20, 6'd36: start_sub_max_comb = 3'd2;
             6'd17, 6'd25,
-            6'd34:        next_sub_px_cnt = (sub_px_cnt == 3'd3) ? 3'd0 : (sub_px_cnt + 3'd1);
+            6'd34:        start_sub_max_comb = 3'd3;
             6'd22, 6'd23,
-            6'd26, 6'd32: next_sub_px_cnt = (sub_px_cnt == 3'd4) ? 3'd0 : (sub_px_cnt + 3'd1);
-            6'd21:        next_sub_px_cnt = (sub_px_cnt == 3'd5) ? 3'd0 : (sub_px_cnt + 3'd1);
-            6'd18, 6'd19: next_sub_px_cnt = (sub_px_cnt == 3'd6) ? 3'd0 : (sub_px_cnt + 3'd1);
-            default:      next_sub_px_cnt = 3'd0;
+            6'd26, 6'd32: start_sub_max_comb = 3'd4;
+            6'd21:        start_sub_max_comb = 3'd5;
+            6'd18, 6'd19: start_sub_max_comb = 3'd6;
+            default:      start_sub_max_comb = 3'd0;
         endcase
     end
+
+    wire [1:0] start_ham_alpha_comb = !spr_fmt[5] ? 2'd0 :
+                                      (spr_fmt == 6'd32) ? 2'd1 :
+                                      (spr_fmt == 6'd33) ? 2'd2 : 2'd3;
+    wire [2:0] start_ham_alpha_bits_comb = (start_ham_alpha_comb == 2'd1) ? 3'd2 :
+                                           (start_ham_alpha_comb == 2'd2) ? 3'd3 :
+                                           (start_ham_alpha_comb == 2'd3) ? 3'd4 : 3'd0;
+    wire [5:0] first_bw_comb = calc_dec_bw(spr_fmt, 3'd0);
+
+    wire [2:0] next_sub_px_cnt = (sub_px_cnt == line_sub_max) ? 3'd0 : (sub_px_cnt + 3'd1);
     wire [5:0] next_bw_comb    = calc_dec_bw(spr_fmt, next_sub_px_cnt);
-    wire [5:0] first_bw_comb   = calc_dec_bw(spr_fmt, 3'd0);
 
     // DMA flow control: leave 1-word headroom for registered stream_valid in flight
     assign stream_ack = (fifo_count < 3'd3) || spr_start_line;
@@ -453,15 +469,9 @@ module sprite_engine (
     wire fifo_pop    = (word_px_rem == 7'd0) && (fifo_count > 3'd0);
     wire shift_pixel = (word_px_rem > 7'd0) && scale_src_ack;
 
-    wire [1:0] eff_ham_alpha = !spr_fmt[5] ? 2'd0 :
-                               (spr_fmt == 6'd32) ? 2'd1 :
-                               (spr_fmt == 6'd33) ? 2'd2 : 2'd3;
-    wire [2:0] ham_alpha_bit_cnt = (eff_ham_alpha == 2'd1) ? 3'd2 :
-                                   (eff_ham_alpha == 2'd2) ? 3'd3 :
-                                   (eff_ham_alpha == 2'd3) ? 3'd4 : 3'd0;
-    wire [63:0] shreg_ham = (eff_ham_alpha == 2'd1) ? (shreg_data << 2) :
-                            (eff_ham_alpha == 2'd2) ? (shreg_data << 3) :
-                            (eff_ham_alpha == 2'd3) ? (shreg_data << 4) : shreg_data;
+    wire [63:0] shreg_ham = (line_ham_alpha == 2'd1) ? (shreg_data << 2) :
+                            (line_ham_alpha == 2'd2) ? (shreg_data << 3) :
+                            (line_ham_alpha == 2'd3) ? (shreg_data << 4) : shreg_data;
 
     reg [31:0] raw_code_comb;
     always @(*) begin
@@ -505,6 +515,12 @@ module sprite_engine (
             dec_in_opaque     <= 1'b0;
             dec_in_alpha_mode <= 2'd0;
             dec_in_alpha_raw  <= 4'd0;
+            line_px_per_w       <= 7'd8;
+            line_sub_max        <= 3'd0;
+            line_ham_alpha      <= 2'd0;
+            line_ham_alpha_bits <= 3'd0;
+            line_first_bw       <= 6'd8;
+            line_first_shift    <= 6'd8;
         end else if (spr_start_line) begin
             fifo_wr_ptr   <= 2'd0;
             fifo_rd_ptr   <= 2'd0;
@@ -525,6 +541,12 @@ module sprite_engine (
             dec_in_opaque     <= 1'b0;
             dec_in_alpha_mode <= 2'd0;
             dec_in_alpha_raw  <= 4'd0;
+            line_px_per_w       <= get_word64_px_unp(spr_fmt);
+            line_sub_max        <= start_sub_max_comb;
+            line_ham_alpha      <= start_ham_alpha_comb;
+            line_ham_alpha_bits <= start_ham_alpha_bits_comb;
+            line_first_bw       <= first_bw_comb;
+            line_first_shift    <= first_bw_comb + {3'd0, start_ham_alpha_bits_comb};
         end else begin
             s0_valid     <= 1'b0;
             dec_in_valid <= 1'b0;
@@ -545,22 +567,22 @@ module sprite_engine (
             if (fifo_pop) begin
                 // Load next self-contained 64-bit container (discards any trailing pad bits)
                 shreg_data  <= burst_fifo[fifo_rd_ptr];
-                word_px_rem <= get_word64_px_unp(spr_fmt);
+                word_px_rem <= line_px_per_w;
                 sub_px_cnt  <= 3'd0;
-                cur_bw_r    <= first_bw_comb;
-                cur_shift_r <= first_bw_comb + {3'd0, ham_alpha_bit_cnt};
+                cur_bw_r    <= line_first_bw;
+                cur_shift_r <= line_first_shift;
                 fifo_rd_ptr <= fifo_rd_ptr + 2'd1;
             end else if (shift_pixel) begin
                 s0_raw_code   <= raw_code_comb;
                 s0_bw         <= cur_bw_r;
-                s0_alpha_mode <= eff_ham_alpha;
+                s0_alpha_mode <= line_ham_alpha;
                 s0_alpha_raw  <= shreg_data[63:60];
                 s0_valid      <= 1'b1;
                 shreg_data    <= shreg_data << cur_shift_r;
                 word_px_rem   <= word_px_rem - 7'd1;
                 sub_px_cnt    <= next_sub_px_cnt;
                 cur_bw_r      <= next_bw_comb;
-                cur_shift_r   <= next_bw_comb + {3'd0, ham_alpha_bit_cnt};
+                cur_shift_r   <= next_bw_comb + {3'd0, line_ham_alpha_bits};
             end
 
             // Stage 1: Pack all formats + Palette into universal HAM25 ({bit24, RGB24/3x8b-Delta})

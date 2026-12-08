@@ -1173,10 +1173,24 @@ wire [22:0] aud_mapped_addr =
     (aud_dma_addr_28[23:21] == 3'b100) ? {3'b100, aud_dma_addr_28[20:1]} :
                                          aud_dma_addr_28[23:1];
 
-wire [22:0] spr_mapped_addr =
-    (spr_sd_addr[22:20] == 3'b011) ? {3'b101, spr_sd_addr[19:0]} :
-    (spr_sd_addr[22:20] == 3'b100) ? {3'b100, spr_sd_addr[19:0]} :
-                                     spr_sd_addr;
+wire [22:0] spr_avm_word_addr = spr_mem_address[23:1];
+wire [22:0] spr_avm_mapped =
+    (spr_avm_word_addr[22:20] == 3'b011) ? {3'b101, spr_avm_word_addr[19:0]} :
+    (spr_avm_word_addr[22:20] == 3'b100) ? {3'b100, spr_avm_word_addr[19:0]} :
+                                           spr_avm_word_addr;
+
+reg [22:0] spr_mapped_addr     = 23'd0;
+reg [22:0] spr_mapped_addr_p16 = 23'd0;
+
+always @(posedge clk_85m) begin
+    if (!pll_lock) begin
+        spr_mapped_addr     <= 23'd0;
+        spr_mapped_addr_p16 <= 23'd0;
+    end else if (spr_mem_read && !spr_mem_waitrequest) begin
+        spr_mapped_addr     <= spr_avm_mapped;
+        spr_mapped_addr_p16 <= spr_avm_mapped + 23'd16;
+    end
+end
 
 always @(posedge clk_28m) begin
     if (!pll_lock) begin
@@ -1276,12 +1290,12 @@ always @(posedge clk_85m) begin
                             spr_req_done_85  <= 1'b1;
                             spr_pf_valid_85  <= 1'b0;
                             spr_pf_active_85 <= 1'b1;
-                            spr_pf_addr_85   <= spr_mapped_addr + 23'd16;
+                            spr_pf_addr_85   <= spr_mapped_addr_p16;
                             spr_beat_85      <= 2'd0;
                             p2_state         <= P2_SPR;
                             p2_cs_85         <= 1'b1;
                             spr_cs_cnt       <= 2'd2;
-                            p2_addr_85       <= spr_mapped_addr + 23'd16;
+                            p2_addr_85       <= spr_mapped_addr_p16;
                             p2_ds_85         <= 2'b11;
                             p2_we_85         <= 1'b0;
                         end else begin
@@ -1365,9 +1379,9 @@ always @(posedge clk_85m) begin
                             spr_req_done_85  <= 1'b1;
                             spr_pf_active_85 <= 1'b1;
                             spr_pf_valid_85  <= 1'b0;
-                            spr_pf_addr_85   <= spr_mapped_addr + 23'd16;
+                            spr_pf_addr_85   <= spr_mapped_addr_p16;
                             spr_beat_85      <= 2'd0;
-                            p2_addr_85       <= spr_mapped_addr + 23'd16;
+                            p2_addr_85       <= spr_mapped_addr_p16;
                             p2_cs_85         <= 1'b1;
                             spr_cs_cnt       <= 2'd2;
                         end else begin

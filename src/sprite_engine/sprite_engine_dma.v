@@ -204,6 +204,7 @@ module sprite_engine_dma (
     reg [3:0]  pat_zero_slot;
     reg [15:0] pat_hit_lo;
     reg [15:0] pat_hit_hi;
+    reg [15:0] pat_addr_hit;
     reg        pat_hit_any;
     reg [3:0]  pat_hit_slot;
     reg [3:0]  pat_active_slot;
@@ -372,6 +373,7 @@ module sprite_engine_dma (
             pat_zero_slot          <= 4'd0;
             pat_hit_lo             <= 16'd0;
             pat_hit_hi             <= 16'd0;
+            pat_addr_hit           <= 16'd0;
             pat_hit_any            <= 1'b0;
             pat_hit_slot           <= 4'd0;
             pat_active_slot        <= 4'd0;
@@ -469,16 +471,15 @@ module sprite_engine_dma (
                                 if (avm_readdata[63:48] == 16'd0) begin
                                     desc_sentinel_in_burst <= 1'b1;
                                     desc_list_end          <= 1'b1;
-                                end else begin
-                                    desc_pair_valid[desc_wr_pair] <= 1'b1;
                                 end
                             end
                             2'd2: desc_bram_addr <= {desc_wr_pair, 2'b10};
                             2'd3: begin
                                 desc_bram_addr <= {desc_wr_pair, 2'b11};
                                 if (!desc_sentinel_in_burst) begin
-                                    desc_wr_pair      <= desc_wr_pair + 8'd1;
-                                    desc_active_pairs <= desc_active_pairs + 9'd1;
+                                    desc_pair_valid[desc_wr_pair] <= 1'b1;
+                                    desc_wr_pair                  <= desc_wr_pair + 8'd1;
+                                    desc_active_pairs             <= desc_active_pairs + 9'd1;
                                     if (avm_readdata[63:48] == 16'd0) begin
                                         desc_list_end <= 1'b1;
                                     end else begin
@@ -574,7 +575,11 @@ module sprite_engine_dma (
                         eval_small_sprite <= is_small_sprite;
                         eval_small_words  <= small_words_calc[7:0];
                         eval_spr_w_px     <= calc_spr_w_px(eval_eff_w, d_fmt[5:0]);
-                        pat_hit_vec_w      = pat_hit_lo & pat_hit_hi;
+                        pat_addr_hit      <= pat_hit_lo & pat_hit_hi;
+                        pat_hit_vec_w = 16'd0;
+                        for (idx_k = 0; idx_k < 16; idx_k = idx_k + 1)
+                            pat_hit_vec_w[idx_k] = pat_hit_lo[idx_k] && pat_hit_hi[idx_k] &&
+                                                   (pat_tag_words[idx_k] >= small_words_calc[7:0]);
                         pat_hit_any       <= |pat_hit_vec_w;
                         pat_hit_slot      <= 4'd0;
                         for (idx_k = 15; idx_k >= 0; idx_k = idx_k - 1)
@@ -623,11 +628,11 @@ module sprite_engine_dma (
                                 pat_req_words   <= eval_small_words;
                                 pat_fill_rem    <= eval_small_words;
                                 pat_line_off    <= eval_rel_y[6:0] * eval_eff_w[6:0];
-                                if (pat_hit_any && (pat_tag_words[pat_hit_slot] >= eval_small_words)) begin
-                                    // Fast-path Cache Hit: skip 16-cycle S_PAT_LOOKUP (leave pat_nru untouched for timing)
+                                if (pat_hit_any) begin
+                                    // Fast-path Cache Hit: size already verified in S_EVAL_PREP2;
+                                    // S_PAT_STREAM stage 0 issues pat_bram_addr from registered pat_line_off.
                                     pat_active_slot <= pat_hit_slot;
-                                    pat_bram_addr   <= {pat_hit_slot, (eval_rel_y[6:0] * eval_eff_w[6:0])};
-                                    pat_rd_stage    <= 2'd1;
+                                    pat_rd_stage    <= 2'd0;
                                     state           <= S_PAT_STREAM;
                                 end else begin
                                     pat_scan_idx    <= 4'd0;
@@ -666,7 +671,7 @@ module sprite_engine_dma (
 
                 // --- Tier 3: Pattern Cache Tag Lookup & Clock/NRU Victim Selection ---
                 S_PAT_LOOKUP: begin
-                    if (pat_tag_valid[pat_scan_idx] && (pat_tag_ptr[pat_scan_idx][31:5] == d_data_ptr[31:5])) begin
+                    if (pat_addr_hit[pat_scan_idx]) begin
                         pat_active_slot <= pat_scan_idx;
                         if (pat_tag_words[pat_scan_idx] >= pat_req_words) begin
                             // Cache Hit: 0 RAM accesses!

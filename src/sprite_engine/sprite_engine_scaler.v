@@ -65,8 +65,8 @@ module sprite_engine_scaler (
     wire dst_in_bounds = (cur_dst_x >= 17'sd0) && (cur_dst_x < 17'sd2048);
     reg [14:0] src_px_cnt;
 
-    // Previous pixel staging for smooth interpolation / box filtering
-    reg [7:0] prev_r, prev_g, prev_b, prev_alpha;
+    // Previous pixel staging for 2:1 box filtering (x_scale == 128)
+    reg [7:0] prev_r, prev_g, prev_b;
     reg       prev_opaque;
 
     // Front of skid FIFO
@@ -75,22 +75,6 @@ module sprite_engine_scaler (
     wire [7:0] cur_b      = skid_b[skid_rd_ptr];
     wire [7:0] cur_alpha  = skid_alpha[skid_rd_ptr];
     wire       cur_opaque = skid_opaque[skid_rd_ptr];
-
-    // Linear interpolation math: C = prev + (((cur - prev) * frac) >>> 6) (4 MULTs instead of 8, bit-exact floor)
-    wire [5:0] frac = q6_accum[5:0];
-
-    wire signed [8:0]  diff_r = $signed({1'b0, cur_r}) - $signed({1'b0, prev_r});
-    wire signed [8:0]  diff_g = $signed({1'b0, cur_g}) - $signed({1'b0, prev_g});
-    wire signed [8:0]  diff_b = $signed({1'b0, cur_b}) - $signed({1'b0, prev_b});
-    wire signed [8:0]  diff_a = $signed({1'b0, cur_alpha}) - $signed({1'b0, prev_alpha});
-    wire signed [15:0] prod_r = diff_r * $signed({1'b0, frac});
-    wire signed [15:0] prod_g = diff_g * $signed({1'b0, frac});
-    wire signed [15:0] prod_b = diff_b * $signed({1'b0, frac});
-    wire signed [15:0] prod_a = diff_a * $signed({1'b0, frac});
-    wire signed [9:0]  interp_r = $signed({2'b00, prev_r}) + (prod_r >>> 6);
-    wire signed [9:0]  interp_g = $signed({2'b00, prev_g}) + (prod_g >>> 6);
-    wire signed [9:0]  interp_b = $signed({2'b00, prev_b}) + (prod_b >>> 6);
-    wire signed [9:0]  interp_a = $signed({2'b00, prev_alpha}) + (prod_a >>> 6);
 
     // Box filter math for half shrink (x_scale == 128): (P0 + P1 + 1) >> 1
     wire [8:0] box_r = {1'b0, prev_r} + {1'b0, cur_r} + 9'd1;
@@ -138,7 +122,6 @@ module sprite_engine_scaler (
             prev_r        <= 8'h00;
             prev_g        <= 8'h00;
             prev_b        <= 8'h00;
-            prev_alpha    <= 8'h00;
             prev_opaque   <= 1'b0;
             scaler_active <= 1'b0;
         end else if (start_line) begin
@@ -197,32 +180,19 @@ module sprite_engine_scaler (
                     cur_dst_x   <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
                     src_px_cnt  <= src_px_cnt + 15'd1;
                 end else if (x_scale < 12'd64) begin
-                    // Upscaling / Stretch with optional linear interpolation
+                    // Upscaling / Stretch (nearest-neighbor; SMOOTH_X removed for timing/area)
                     dst_valid   <= dst_in_bounds;
                     dst_x       <= cur_dst_x[10:0];
-                    if (smooth_en && prev_opaque && cur_opaque) begin
-                        dst_r       <= interp_r[7:0];
-                        dst_g       <= interp_g[7:0];
-                        dst_b       <= interp_b[7:0];
-                        dst_alpha   <= interp_a[7:0];
-                        dst_opaque  <= 1'b1;
-                    end else begin
-                        dst_r       <= cur_r;
-                        dst_g       <= cur_g;
-                        dst_b       <= cur_b;
-                        dst_alpha   <= cur_alpha;
-                        dst_opaque  <= cur_opaque;
-                    end
+                    dst_r       <= cur_r;
+                    dst_g       <= cur_g;
+                    dst_b       <= cur_b;
+                    dst_alpha   <= cur_alpha;
+                    dst_opaque  <= cur_opaque;
 
                     cur_dst_x <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
                     q6_accum  <= next_q6;
                     if (q6_accum[20:6] != next_q6[20:6]) begin
-                        prev_r      <= cur_r;
-                        prev_g      <= cur_g;
-                        prev_b      <= cur_b;
-                        prev_alpha  <= cur_alpha;
-                        prev_opaque <= cur_opaque;
-                        src_px_cnt  <= src_px_cnt + 15'd1;
+                        src_px_cnt <= src_px_cnt + 15'd1;
                     end
                 end else begin
                     // Downscaling / Shrink (x_scale > 64)
@@ -233,7 +203,6 @@ module sprite_engine_scaler (
                             prev_r      <= cur_r;
                             prev_g      <= cur_g;
                             prev_b      <= cur_b;
-                            prev_alpha  <= cur_alpha;
                             prev_opaque <= 1'b1;
                             dst_valid   <= 1'b0;
                         end else if (prev_opaque && cur_opaque) begin
