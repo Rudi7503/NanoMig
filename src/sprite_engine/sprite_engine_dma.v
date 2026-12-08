@@ -75,6 +75,7 @@ module sprite_engine_dma (
     reg [15:0] reg_ptr_h;
     reg [31:0] staged_ptr;
     reg [31:0] active_ptr;
+    reg        active_ptr_nonzero;
     reg        ptr_updated;
     reg        engine_en;
     reg        zero_skip_en;
@@ -88,15 +89,17 @@ module sprite_engine_dma (
         if (!rst_n) begin
             reg_ptr_h    <= 16'h0000;
 `ifdef SPR_BRAM_TEST
-            staged_ptr   <= 32'h0000_1000;
-            active_ptr   <= 32'h0000_1000;
-            ptr_updated  <= 1'b1;
-            engine_en    <= 1'b1;
+            staged_ptr         <= 32'h0000_1000;
+            active_ptr         <= 32'h0000_1000;
+            active_ptr_nonzero <= 1'b1;
+            ptr_updated        <= 1'b1;
+            engine_en          <= 1'b1;
 `else
-            staged_ptr   <= 32'h0000_0000;
-            active_ptr   <= 32'h0000_0000;
-            ptr_updated  <= 1'b0;
-            engine_en    <= 1'b0;
+            staged_ptr         <= 32'h0000_0000;
+            active_ptr         <= 32'h0000_0000;
+            active_ptr_nonzero <= 1'b0;
+            ptr_updated        <= 1'b0;
+            engine_en          <= 1'b0;
 `endif
             zero_skip_en <= 1'b0;
             cap_en       <= 1'b0;
@@ -119,8 +122,9 @@ module sprite_engine_dma (
             end
 
             if (vblank_pulse && ptr_updated) begin
-                active_ptr  <= staged_ptr;
-                ptr_updated <= 1'b0;
+                active_ptr         <= staged_ptr;
+                active_ptr_nonzero <= (staged_ptr != 32'h0);
+                ptr_updated        <= 1'b0;
             end
         end
     end
@@ -136,19 +140,17 @@ module sprite_engine_dma (
     end
 
     // ----------------------------------------------------------------
-    // Tier 1: Dynamic Descriptor Ringbuffer Cache (4 BSRAMs, 1024 x 64b = 512 slots)
-    //   256 pair-valid bits (1 bit per 2-descriptor burst) + 1 FF pair_even_past
-    //   keeps LUT/FF count half of 512-bit valid while preventing tall sprites
-    //   from blocking the rest of the cache.
+    // Tier 1: Dynamic Descriptor Cache with In-Place L/S Compaction
+    //   (4 BSRAMs, 1024 x 64b = 512 descriptors)
     // ----------------------------------------------------------------
     (* syn_ramstyle = "block_ram" *) reg [63:0] desc_bram [0:1023];
-    reg [255:0] desc_pair_valid;
-    reg [7:0]   desc_wr_pair;
-    reg [8:0]   desc_active_pairs;
-    reg [8:0]   scan_pair_off;
-    reg [7:0]   scan_pair;
-    reg         scan_sub;
-    reg         pair_even_past;
+    reg [9:0]   desc_count;
+    reg [9:0]   scan_rd_idx;
+    reg [9:0]   scan_wr_idx;
+    reg         compact_wr1_pending;
+    reg [8:0]   compact_wr_slot;
+    reg [63:0]  compact_wr1_data;
+    reg [1:0]   tail_stage;
     reg [31:0]  desc_fetch_addr;
     reg [31:0]  desc_cached_base;
     reg         desc_list_end;
@@ -249,6 +251,7 @@ module sprite_engine_dma (
     localparam S_NEXT_DESC     = 5'd16;
     localparam S_DONE          = 5'd17;
     localparam S_PAT_COMMIT    = 5'd18;
+    localparam S_COMPACT_TAIL  = 5'd19;
 
     reg [4:0]  state;
     reg signed [15:0] eval_dy;
@@ -259,6 +262,7 @@ module sprite_engine_dma (
     reg               eval_small_sprite;
     reg [7:0]         eval_small_words;
     reg [14:0]        eval_spr_w_px;
+    reg               d_height_zero;
 
     // Latched descriptor fields (Motorola Big-Endian Revision 4: 16 Bytes)
     reg signed [15:0] d_y_pos;
@@ -333,13 +337,13 @@ module sprite_engine_dma (
             words_done             <= 9'd0;
             cur_line_data_addr     <= 32'h0;
 
-            desc_pair_valid        <= 256'd0;
-            desc_wr_pair           <= 8'd0;
-            desc_active_pairs      <= 9'd0;
-            scan_pair_off          <= 9'd0;
-            scan_pair              <= 8'd0;
-            scan_sub               <= 1'b0;
-            pair_even_past         <= 1'b0;
+            desc_count             <= 10'd0;
+            scan_rd_idx            <= 10'd0;
+            scan_wr_idx            <= 10'd0;
+            compact_wr1_pending    <= 1'b0;
+            compact_wr_slot        <= 9'd0;
+            compact_wr1_data       <= 64'd0;
+            tail_stage             <= 2'd0;
             desc_fetch_addr        <= 32'h0;
             desc_cached_base       <= 32'h0;
             desc_list_end          <= 1'b0;
@@ -391,14 +395,19 @@ module sprite_engine_dma (
             spr_start_line <= 1'b0;
             desc_bram_we <= 1'b0;
             pat_bram_we  <= 1'b0;
+            if (compact_wr1_pending) begin
+                desc_bram_we        <= 1'b1;
+                desc_bram_addr      <= {compact_wr_slot, 1'b1};
+                desc_bram_din       <= compact_wr1_data;
+                compact_wr1_pending <= 1'b0;
+            end
             if (start_line && (state != S_IDLE))
                 pending_start_line <= 1'b1;
 
             // VBlank: 1-cycle cache invalidate for descriptor & pattern caches
             if (vblank_pulse) begin
-                desc_pair_valid    <= 256'd0;
-                desc_wr_pair       <= 8'd0;
-                desc_active_pairs  <= 9'd0;
+                desc_count         <= 10'd0;
+                compact_wr1_pending<= 1'b0;
                 desc_fetch_addr    <= ptr_updated ? staged_ptr : active_ptr;
                 desc_cached_base   <= ptr_updated ? staged_ptr : active_ptr;
                 desc_list_end      <= 1'b0;
@@ -410,41 +419,31 @@ module sprite_engine_dma (
             case (state)
                 S_IDLE: begin
                     line_done <= 1'b1;
-                    if ((start_line || pending_start_line) && engine_en && active_ptr != 32'h0) begin
+                    if ((start_line || pending_start_line) && engine_en && active_ptr_nonzero) begin
                         pending_start_line <= 1'b0;
                         line_done          <= 1'b0;
                         desc_prefetch_mode <= 1'b0;
+                        scan_rd_idx        <= 10'd0;
+                        scan_wr_idx        <= 10'd0;
                         if (desc_cached_base != active_ptr) begin
                             // First frame or pointer changed without VBlank pulse
-                            desc_pair_valid   <= 256'd0;
-                            desc_wr_pair      <= 8'd0;
-                            desc_active_pairs <= 9'd0;
+                            desc_count        <= 10'd0;
                             desc_fetch_addr   <= active_ptr;
                             desc_cached_base  <= active_ptr;
                             desc_list_end     <= 1'b0;
-                            scan_pair_off     <= 9'd0;
-                            scan_pair         <= 8'd0;
-                            scan_sub          <= 1'b0;
                             state             <= S_DESC_FETCH;
                         end else begin
-                            scan_pair_off <= 9'd0;
-                            scan_pair     <= desc_wr_pair;
-                            scan_sub      <= 1'b0;
-                            state         <= S_SCAN_CHECK;
+                            state             <= S_SCAN_CHECK;
                         end
-                    end else if (engine_en && active_ptr != 32'h0 && !desc_list_end &&
-                                 (desc_cached_base == active_ptr) && (desc_active_pairs < 9'd256)) begin
+                    end else if (engine_en && active_ptr_nonzero && !desc_list_end &&
+                                 (desc_cached_base == active_ptr) && (desc_count <= 10'd510)) begin
                         // Background prefetch of descriptor pairs during VBlank / idle / active display
-                        if (!desc_pair_valid[desc_wr_pair]) begin
-                            desc_prefetch_mode <= 1'b1;
-                            state              <= S_DESC_FETCH;
-                        end else begin
-                            desc_wr_pair <= desc_wr_pair + 8'd1;
-                        end
+                        desc_prefetch_mode <= 1'b1;
+                        state              <= S_DESC_FETCH;
                     end
                 end
 
-                // --- Fetch 2 Descriptors (BURSTCNT = 4 x 64-bit) into Ringbuffer BSRAM ---
+                // --- Fetch 2 Descriptors (BURSTCNT = 4 x 64-bit) into Descriptor BSRAM ---
                 S_DESC_FETCH: begin
                     avm_address <= desc_fetch_addr;
                     avm_read    <= 1'b1;
@@ -452,11 +451,6 @@ module sprite_engine_dma (
                         avm_read               <= 1'b0;
                         desc_beat_cnt          <= 2'd0;
                         desc_sentinel_in_burst <= 1'b0;
-                        if (!desc_prefetch_mode && (scan_pair_off == 9'd256)) begin
-                            scan_pair_off <= 9'd255;
-                            scan_pair     <= desc_wr_pair;
-                            scan_sub      <= 1'b0;
-                        end
                         state                  <= S_DESC_WAIT;
                     end
                 end
@@ -465,24 +459,24 @@ module sprite_engine_dma (
                     if (avm_readdatavalid) begin
                         desc_bram_we <= 1'b1;
                         case (desc_beat_cnt)
-                            2'd0: desc_bram_addr <= {desc_wr_pair, 2'b00};
+                            2'd0: desc_bram_addr <= {desc_count[8:0], 1'b0};
                             2'd1: begin
-                                desc_bram_addr <= {desc_wr_pair, 2'b01};
+                                desc_bram_addr <= {desc_count[8:0], 1'b1};
                                 if (avm_readdata[63:48] == 16'd0) begin
                                     desc_sentinel_in_burst <= 1'b1;
                                     desc_list_end          <= 1'b1;
+                                end else begin
+                                    desc_count <= desc_count + 10'd1;
                                 end
                             end
-                            2'd2: desc_bram_addr <= {desc_wr_pair, 2'b10};
+                            2'd2: desc_bram_addr <= {desc_count[8:0], 1'b0};
                             2'd3: begin
-                                desc_bram_addr <= {desc_wr_pair, 2'b11};
+                                desc_bram_addr <= {desc_count[8:0], 1'b1};
                                 if (!desc_sentinel_in_burst) begin
-                                    desc_pair_valid[desc_wr_pair] <= 1'b1;
-                                    desc_wr_pair                  <= desc_wr_pair + 8'd1;
-                                    desc_active_pairs             <= desc_active_pairs + 9'd1;
                                     if (avm_readdata[63:48] == 16'd0) begin
                                         desc_list_end <= 1'b1;
                                     end else begin
+                                        desc_count      <= desc_count + 10'd1;
                                         desc_fetch_addr <= desc_fetch_addr + 32'd32;
                                     end
                                 end
@@ -501,34 +495,26 @@ module sprite_engine_dma (
                     end
                 end
 
-                // --- Check Descriptor Ringbuffer Pair ---
+                // --- Check Compacted Descriptor Cache ---
                 S_SCAN_CHECK: begin
-                    if (scan_pair_off < 9'd256) begin
-                        if (desc_pair_valid[scan_pair]) begin
-                            desc_bram_addr <= {scan_pair, scan_sub, 1'b0};
-                            state          <= S_CACHE_RD0;
-                        end else begin
-                            scan_pair_off <= scan_pair_off + 9'd1;
-                            scan_pair     <= scan_pair + 8'd1;
-                            scan_sub      <= 1'b0;
-                        end
-                    end else if (desc_list_end) begin
-                        state <= S_DONE;
-                    end else if (desc_active_pairs < 9'd256) begin
-                        if (!desc_pair_valid[desc_wr_pair]) begin
-                            desc_prefetch_mode <= 1'b0;
-                            state              <= S_DESC_FETCH;
-                        end else begin
-                            desc_wr_pair <= desc_wr_pair + 8'd1;
-                        end
+                    if (compact_wr1_pending) begin
+                        // Wait 1 cycle for pending word-1 compaction write before reading BRAM
+                    end else if (scan_rd_idx < desc_count) begin
+                        desc_bram_addr <= {scan_rd_idx[8:0], 1'b0};
+                        state          <= S_CACHE_RD0;
+                    end else if (!desc_list_end && (scan_wr_idx <= 10'd510)) begin
+                        desc_count         <= scan_wr_idx;
+                        desc_prefetch_mode <= 1'b0;
+                        state              <= S_DESC_FETCH;
                     end else begin
-                        state <= S_DONE;
+                        desc_count <= scan_wr_idx;
+                        state      <= S_DONE;
                     end
                 end
 
                 S_CACHE_RD0: begin
                     // Wait 1 cycle for word 0 BRAM read, issue word 1 address
-                    desc_bram_addr <= {scan_pair, scan_sub, 1'b1};
+                    desc_bram_addr <= {scan_rd_idx[8:0], 1'b1};
                     state          <= S_CACHE_RD1;
                 end
 
@@ -552,7 +538,16 @@ module sprite_engine_dma (
                         pat_hit_lo[idx_k] <= pat_tag_valid[idx_k] && (pat_tag_ptr[idx_k][15:5]  == d_data_ptr[15:5]);
                         pat_hit_hi[idx_k] <= (pat_tag_ptr[idx_k][31:16] == d_data_ptr[31:16]);
                     end
-                    state      <= S_EVAL_PREP2;
+                    state      <= S_EVAL_PREP;
+                end
+
+                S_EVAL_PREP: begin
+                    d_height_zero     <= (d_height == 16'd0);
+                    eval_small_sprite <= is_small_sprite;
+                    eval_small_words  <= small_words_calc[7:0];
+                    eval_spr_w_px     <= calc_spr_w_px(eval_eff_w, d_fmt[5:0]);
+                    pat_addr_hit      <= pat_hit_lo & pat_hit_hi;
+                    state             <= S_EVAL_PREP2;
                 end
 
                 S_EVAL_PREP2: begin
@@ -570,16 +565,12 @@ module sprite_engine_dma (
                             default: src_y = eval_dy;
                         endcase
                         eval_past_end     <= !eval_dy[15] && (src_y >= d_height);
-                        eval_vis          <= (d_height != 16'd0) && (d_prio != 8'h00) && (d_width_b != 8'd0) && !eval_dy[15] && (src_y < d_height);
+                        eval_vis          <= !d_height_zero && (d_prio != 8'h00) && (d_width_b != 8'd0) && !eval_dy[15] && (src_y < d_height);
                         eval_rel_y        <= d_ctrl[7] ? (d_height - 16'd1 - src_y) : src_y;
-                        eval_small_sprite <= is_small_sprite;
-                        eval_small_words  <= small_words_calc[7:0];
-                        eval_spr_w_px     <= calc_spr_w_px(eval_eff_w, d_fmt[5:0]);
-                        pat_addr_hit      <= pat_hit_lo & pat_hit_hi;
                         pat_hit_vec_w = 16'd0;
                         for (idx_k = 0; idx_k < 16; idx_k = idx_k + 1)
-                            pat_hit_vec_w[idx_k] = pat_hit_lo[idx_k] && pat_hit_hi[idx_k] &&
-                                                   (pat_tag_words[idx_k] >= small_words_calc[7:0]);
+                            pat_hit_vec_w[idx_k] = pat_addr_hit[idx_k] &&
+                                                   (pat_tag_words[idx_k] >= eval_small_words);
                         pat_hit_any       <= |pat_hit_vec_w;
                         pat_hit_slot      <= 4'd0;
                         for (idx_k = 15; idx_k >= 0; idx_k = idx_k - 1)
@@ -589,16 +580,34 @@ module sprite_engine_dma (
                 end
 
                 S_EVAL_DESC: begin
-                    if (d_height == 16'd0) begin
+                    if (d_height_zero) begin
                         desc_list_end <= 1'b1;
+                        desc_count    <= scan_wr_idx;
                         state         <= S_DONE;
                     end else if (y_sorted_en && eval_dy[15]) begin
                         // Y-Early-Out: list is Y-sorted and d_y_pos > cur_y
-                        state <= S_DONE;
+                        if (scan_rd_idx != scan_wr_idx) begin
+                            tail_stage     <= 2'd0;
+                            desc_bram_addr <= {scan_rd_idx[8:0], 1'b0};
+                            state          <= S_COMPACT_TAIL;
+                        end else begin
+                            state <= S_DONE;
+                        end
+                    end else if (y_sorted_en && eval_past_end && !cur_y[11] && (cur_y < 12'sd300)) begin
+                        // Expired above cur_y: skip (L advances, S stays)
+                        state <= S_NEXT_DESC;
                     end else if (eval_vis) begin
                         if (render_ready) begin
-                            if (scan_sub == 1'b0)
-                                pair_even_past <= 1'b0;
+                            // Keep active descriptor & compact L -> S in-place while pixel streaming starts
+                            if (scan_rd_idx != scan_wr_idx) begin
+                                desc_bram_we        <= 1'b1;
+                                desc_bram_addr      <= {scan_wr_idx[8:0], 1'b0};
+                                desc_bram_din       <= {d_y_pos, d_x_pos, d_data_ptr};
+                                compact_wr1_pending <= 1'b1;
+                                compact_wr_slot     <= scan_wr_idx[8:0];
+                                compact_wr1_data    <= {d_height, d_width_b, d_fmt, d_prio, d_alpha, d_ctrl};
+                            end
+                            scan_wr_idx <= scan_wr_idx + 10'd1;
                             words_rem          <= line_words;
                             words_done         <= 9'd0;
                             cur_line_data_addr <= d_data_ptr + ({16'd0, eval_rel_y} * {24'd0, eval_eff_w} * 8);
@@ -653,15 +662,50 @@ module sprite_engine_dma (
                             end
                         end
                     end else begin
-                        if (scan_sub == 1'b0) begin
-                            pair_even_past <= (y_sorted_en && eval_past_end && !cur_y[11] && (cur_y < 12'sd300));
-                        end else if (y_sorted_en && eval_past_end && pair_even_past && !cur_y[11] && (cur_y < 12'sd300)) begin
-                            // Both sprites in pair have expired -> free pair slot immediately
-                            desc_pair_valid[scan_pair] <= 1'b0;
-                            desc_active_pairs          <= desc_active_pairs - 9'd1;
+                        // Non-expired invisible descriptor (e.g. !y_sorted_en and d_y_pos > cur_y, or cur_y >= 300)
+                        if (scan_rd_idx != scan_wr_idx) begin
+                            desc_bram_we        <= 1'b1;
+                            desc_bram_addr      <= {scan_wr_idx[8:0], 1'b0};
+                            desc_bram_din       <= {d_y_pos, d_x_pos, d_data_ptr};
+                            compact_wr1_pending <= 1'b1;
+                            compact_wr_slot     <= scan_wr_idx[8:0];
+                            compact_wr1_data    <= {d_height, d_width_b, d_fmt, d_prio, d_alpha, d_ctrl};
                         end
-                        state <= S_NEXT_DESC;
+                        scan_wr_idx <= scan_wr_idx + 10'd1;
+                        state       <= S_NEXT_DESC;
                     end
+                end
+
+                S_COMPACT_TAIL: begin
+                    case (tail_stage)
+                        2'd0: begin
+                            desc_bram_addr <= {scan_rd_idx[8:0], 1'b1};
+                            tail_stage     <= 2'd1;
+                        end
+                        2'd1: begin
+                            desc_bram_we   <= 1'b1;
+                            desc_bram_addr <= {scan_wr_idx[8:0], 1'b0};
+                            desc_bram_din  <= desc_bram_dout;
+                            tail_stage     <= 2'd2;
+                        end
+                        2'd2: begin
+                            desc_bram_we   <= 1'b1;
+                            desc_bram_addr <= {scan_wr_idx[8:0], 1'b1};
+                            desc_bram_din  <= desc_bram_dout;
+                            scan_rd_idx    <= scan_rd_idx + 10'd1;
+                            scan_wr_idx    <= scan_wr_idx + 10'd1;
+                            tail_stage     <= 2'd3;
+                        end
+                        default: begin
+                            if (scan_rd_idx < desc_count) begin
+                                desc_bram_addr <= {scan_rd_idx[8:0], 1'b0};
+                                tail_stage     <= 2'd0;
+                            end else begin
+                                desc_count <= scan_wr_idx;
+                                state      <= S_DONE;
+                            end
+                        end
+                    endcase
                 end
 
                 S_WAIT_CLEAR: begin
@@ -841,21 +885,8 @@ module sprite_engine_dma (
 
                 S_NEXT_DESC: begin
                     sprite_active <= 1'b0;
-                    if (scan_sub == 1'b0) begin
-                        scan_sub       <= 1'b1;
-                        desc_bram_addr <= {scan_pair, 1'b1, 1'b0};
-                        state          <= S_CACHE_RD0;
-                    end else begin
-                        scan_sub      <= 1'b0;
-                        scan_pair_off <= scan_pair_off + 9'd1;
-                        scan_pair     <= scan_pair + 8'd1;
-                        if (((scan_pair_off + 9'd1) < 9'd256) && desc_pair_valid[scan_pair + 8'd1]) begin
-                            desc_bram_addr <= {(scan_pair + 8'd1), 1'b0, 1'b0};
-                            state          <= S_CACHE_RD0;
-                        end else begin
-                            state <= S_SCAN_CHECK;
-                        end
-                    end
+                    scan_rd_idx   <= scan_rd_idx + 10'd1;
+                    state         <= S_SCAN_CHECK;
                 end
 
                 S_DONE: begin
