@@ -645,6 +645,7 @@ module sprite_engine_dma (
                                     state           <= S_PAT_STREAM;
                                 end else begin
                                     pat_scan_idx    <= 4'd0;
+                                    pat_fill_idx    <= 8'd0;
                                     pat_free_found  <= 1'b0;
                                     pat_zero_found  <= 1'b0;
                                     state           <= S_PAT_LOOKUP;
@@ -713,21 +714,14 @@ module sprite_engine_dma (
                         state <= S_EVAL_DESC;
                 end
 
-                // --- Tier 3: Pattern Cache Tag Lookup & Clock/NRU Victim Selection ---
+                // --- Tier 3: Pattern Cache Miss Refill & Clock/NRU Victim Selection ---
+                // Note: Full cache hits (pat_addr_hit && pat_tag_words >= pat_req_words)
+                // already branch directly to S_PAT_STREAM via pat_hit_any in S_EVAL_DESC.
                 S_PAT_LOOKUP: begin
                     if (pat_addr_hit[pat_scan_idx]) begin
+                        // Same pointer, larger word count needed: refill same slot
                         pat_active_slot <= pat_scan_idx;
-                        if (pat_tag_words[pat_scan_idx] >= pat_req_words) begin
-                            // Cache Hit: 0 RAM accesses!
-                            if (pat_nru[pat_scan_idx] != 2'd3)
-                                pat_nru[pat_scan_idx] <= pat_nru[pat_scan_idx] + 2'd1;
-                            pat_rd_stage    <= 2'd0;
-                            state           <= S_PAT_STREAM;
-                        end else begin
-                            // Same pointer, larger word count needed: refill same slot
-                            pat_fill_idx    <= 8'd0;
-                            state           <= S_PAT_FILL_REQ;
-                        end
+                        state           <= S_PAT_FILL_REQ;
                     end else begin
                         if (!pat_tag_valid[pat_scan_idx] && !pat_free_found) begin
                             pat_free_found <= 1'b1;
@@ -741,11 +735,9 @@ module sprite_engine_dma (
                         if (pat_scan_idx == 4'd15) begin
                             if (pat_free_found || (!pat_tag_valid[4'd15])) begin
                                 pat_active_slot <= pat_free_found ? pat_free_slot : 4'd15;
-                                pat_fill_idx    <= 8'd0;
                                 state           <= S_PAT_FILL_REQ;
                             end else if (pat_zero_found || (pat_nru[4'd15] == 2'd0)) begin
                                 pat_active_slot <= pat_zero_found ? pat_zero_slot : 4'd15;
-                                pat_fill_idx    <= 8'd0;
                                 state           <= S_PAT_FILL_REQ;
                             end else begin
                                 // NRU Clock pass: decrement all counters and re-scan

@@ -126,15 +126,19 @@ assign mcu_hid_strobe = strobe_28 && (spi_target == 8'd1);
 assign mcu_osd_strobe = strobe_28 && (spi_target == 8'd2);
 assign mcu_sdc_strobe = strobe_28 && (spi_target == 8'd3);
 
-wire [7:0] in_byte =
-    spi_target_is0 ? mcu_sys_din :
-    spi_target_is1 ? mcu_hid_din :
-    spi_target_is2 ? mcu_osd_din :
-    spi_target_is3 ? mcu_sdc_din :
-    8'h00;
+wire [2:0] bit_idx = ~spi_cnt;
+wire bit_sys = mcu_sys_din[bit_idx];
+wire bit_hid = mcu_hid_din[bit_idx];
+wire bit_osd = mcu_osd_din[bit_idx];
+wire bit_sdc = mcu_sdc_din[bit_idx];
 
-// Direct mux from registered in_byte / spi_cnt / ss_high (saves 1 full clk_85m cycle = 11.68 ns on MISO):
-assign spi_io_dout  = ss_high ? 1'b0 : in_byte[~spi_cnt];
+// Direct mux from registered bit_idx / spi_target_is* / ss_high (saves 1 full clk_85m cycle = 11.68 ns on MISO,
+// and keeps spi_target_is* -> spi_dir_obuf to <= 2 LUT levels so spi_dir stays <= 13.8 ns regardless of PnR seed):
+assign spi_io_dout = !ss_high && (
+    (spi_target_is0 && bit_sys) ||
+    (spi_target_is1 && bit_hid) ||
+    (spi_target_is2 && bit_osd) ||
+    (spi_target_is3 && bit_sdc));
 assign pmod_io_dout = spi_io_dout;
 
 endmodule
