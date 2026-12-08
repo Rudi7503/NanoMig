@@ -66,7 +66,7 @@ module sprite_engine_scaler (
     reg [14:0] src_px_cnt;
 
     // Previous pixel staging for 2:1 box filtering (x_scale == 128)
-    reg [7:0] prev_r, prev_g, prev_b;
+    reg [7:0] prev_r, prev_g, prev_b, prev_alpha;
     reg       prev_opaque;
 
     // Front of skid FIFO
@@ -122,6 +122,7 @@ module sprite_engine_scaler (
             prev_r        <= 8'h00;
             prev_g        <= 8'h00;
             prev_b        <= 8'h00;
+            prev_alpha    <= 8'h00;
             prev_opaque   <= 1'b0;
             scaler_active <= 1'b0;
         end else if (start_line) begin
@@ -198,28 +199,33 @@ module sprite_engine_scaler (
                     // Downscaling / Shrink (x_scale > 64)
                     src_px_cnt <= src_px_cnt + 15'd1;
                     if (x_scale == 12'd128) begin
-                        // 2:1 Box-Filter
-                        if (!prev_opaque && cur_opaque) begin
+                        // 2:1 Box-Filter: always pair (even, odd) source pixels -> 1 output pixel
+                        if (!src_px_cnt[0]) begin
                             prev_r      <= cur_r;
                             prev_g      <= cur_g;
                             prev_b      <= cur_b;
-                            prev_opaque <= 1'b1;
+                            prev_alpha  <= cur_alpha;
+                            prev_opaque <= cur_opaque;
                             dst_valid   <= 1'b0;
-                        end else if (prev_opaque && cur_opaque) begin
-                            dst_valid   <= dst_in_bounds;
-                            dst_x       <= cur_dst_x[10:0];
-                            dst_r       <= box_r[8:1];
-                            dst_g       <= box_g[8:1];
-                            dst_b       <= box_b[8:1];
-                            dst_alpha   <= cur_alpha;
-                            dst_opaque  <= 1'b1;
-                            prev_opaque <= 1'b0;
-                            cur_dst_x   <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
                         end else begin
                             dst_valid   <= dst_in_bounds;
                             dst_x       <= cur_dst_x[10:0];
-                            dst_opaque  <= 1'b0;
                             cur_dst_x   <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
+                            if (prev_opaque && cur_opaque) begin
+                                dst_r      <= box_r[8:1];
+                                dst_g      <= box_g[8:1];
+                                dst_b      <= box_b[8:1];
+                                dst_alpha  <= cur_alpha;
+                                dst_opaque <= 1'b1;
+                            end else if (prev_opaque || cur_opaque) begin
+                                dst_r      <= cur_opaque ? cur_r : prev_r;
+                                dst_g      <= cur_opaque ? cur_g : prev_g;
+                                dst_b      <= cur_opaque ? cur_b : prev_b;
+                                dst_alpha  <= cur_opaque ? cur_alpha : prev_alpha;
+                                dst_opaque <= 1'b1;
+                            end else begin
+                                dst_opaque <= 1'b0;
+                            end
                         end
                     end else begin
                         // Point-sampled shrink via Q6 accumulator (e.g. x_scale == 256 -> 1/4)
