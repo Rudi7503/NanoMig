@@ -29,8 +29,8 @@ set_output_delay -clock clk85 -min -1.0 [get_ports {IO_sdram_dq[*] O_sdram_addr[
 
 # BL616 SPI signals: mcu_spi_sync + sysctrl run on clk85 (85.59 MHz) with registered spi_dout_reg
 # Bound inputs <= 5.5 ns and registered MISO <= 16.0 ns to U13 pad.
-set_max_delay 5.5  -from [get_ports {spi_sclk spi_dat spi_csn}] -to [get_clocks {clk85}]
-set_max_delay 16.0 -from [get_clocks {clk85}] -to [get_ports {spi_dir}]
+set_max_delay 4.5  -from [get_ports {spi_sclk spi_dat spi_csn}] -to [get_clocks {clk85}]
+set_max_delay 13.8 -from [get_clocks {clk85}] -to [get_ports {spi_dir}]
 
 # Debug LED counters run on clk28; do not constrain async sclk_s -> led_spi_cnt
 set_false_path -to [get_regs {led_spi_cnt*}]

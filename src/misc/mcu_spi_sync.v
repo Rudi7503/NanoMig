@@ -63,6 +63,9 @@ reg [3:0] spi_in_cnt    = 4'd0;
 reg       spi_cnt_is7   = 1'b0;
 reg       spi_in_nz     = 1'b0;
 reg       spi_target_is0 = 1'b0;
+reg       spi_target_is1 = 1'b0;
+reg       spi_target_is2 = 1'b0;
+reg       spi_target_is3 = 1'b0;
 reg       req_85        = 1'b0;
 reg       req_start     = 1'b0;
 
@@ -75,6 +78,9 @@ always @(posedge clk_fast) begin
         spi_cnt_is7    <= 1'b0;
         spi_in_nz      <= 1'b0;
         spi_target_is0 <= 1'b0;
+        spi_target_is1 <= 1'b0;
+        spi_target_is2 <= 1'b0;
+        spi_target_is3 <= 1'b0;
     end else if (sclk_fall) begin
         spi_cnt     <= spi_cnt + 3'd1;
         spi_cnt_is7 <= (spi_cnt == 3'd6);
@@ -84,6 +90,9 @@ always @(posedge clk_fast) begin
             if (!spi_in_nz) begin
                 spi_target     <= { spi_sr_in, din_s[1] };
                 spi_target_is0 <= ({ spi_sr_in, din_s[1] } == 8'd0);
+                spi_target_is1 <= ({ spi_sr_in, din_s[1] } == 8'd1);
+                spi_target_is2 <= ({ spi_sr_in, din_s[1] } == 8'd2);
+                spi_target_is3 <= ({ spi_sr_in, din_s[1] } == 8'd3);
             end else begin
                 spi_in_data <= { spi_sr_in, din_s[1] };
                 req_start   <= (spi_in_cnt == 4'd1);
@@ -118,10 +127,10 @@ assign mcu_osd_strobe = strobe_28 && (spi_target == 8'd2);
 assign mcu_sdc_strobe = strobe_28 && (spi_target == 8'd3);
 
 wire [7:0] in_byte =
-    (spi_target == 8'd0) ? mcu_sys_din :
-    (spi_target == 8'd1) ? mcu_hid_din :
-    (spi_target == 8'd2) ? mcu_osd_din :
-    (spi_target == 8'd3) ? mcu_sdc_din :
+    spi_target_is0 ? mcu_sys_din :
+    spi_target_is1 ? mcu_hid_din :
+    spi_target_is2 ? mcu_osd_din :
+    spi_target_is3 ? mcu_sdc_din :
     8'h00;
 
 // Direct mux from registered in_byte / spi_cnt / ss_high (saves 1 full clk_85m cycle = 11.68 ns on MISO):
