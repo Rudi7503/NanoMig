@@ -176,6 +176,7 @@ module sprite_engine_dma (
     reg [8:0]  pl_rd_ptr;
     reg [9:0]  pl_count;
     reg [8:0]  pl_words_fetched;
+    reg [8:0]  pl_fetch_rem;
     reg [8:0]  pl_words_streamed;
     reg        pl_burst_active;
     reg [1:0]  pl_burst_rem;
@@ -184,7 +185,7 @@ module sprite_engine_dma (
     reg [63:0] pl_bram_dout;
     wire [8:0] line_words = {1'b0, eval_eff_w}; // eval_eff_w is in 64-bit words (8 bytes)
     always @(posedge clk) begin
-        if (avm_readdatavalid && (state == S_PL_STREAM) && pl_burst_active && (pl_words_fetched < line_words))
+        if (avm_readdatavalid && (state == S_PL_STREAM) && pl_burst_active && (pl_fetch_rem != 9'd0))
             pl_bram[pl_wr_ptr] <= avm_readdata;
         pl_bram_dout <= pl_bram[pl_rd_ptr];
     end
@@ -361,6 +362,7 @@ module sprite_engine_dma (
             pl_rd_ptr              <= 9'd0;
             pl_count               <= 10'd0;
             pl_words_fetched       <= 9'd0;
+            pl_fetch_rem           <= 9'd0;
             pl_words_streamed      <= 9'd0;
             pl_burst_active        <= 1'b0;
             pl_burst_rem           <= 2'd0;
@@ -661,6 +663,7 @@ module sprite_engine_dma (
                                 pl_rd_ptr         <= 9'd0;
                                 pl_count          <= 10'd0;
                                 pl_words_fetched  <= 9'd0;
+                                pl_fetch_rem      <= line_words;
                                 pl_words_streamed <= 9'd0;
                                 pl_burst_active   <= 1'b0;
                                 pl_burst_rem      <= 2'd0;
@@ -816,11 +819,12 @@ module sprite_engine_dma (
                         default: begin
                             pat_rd_stage <= 2'd0;
                             words_done   <= words_done + 9'd1;
+                            words_rem    <= words_rem - 9'd1;
                             if (!zero_skip_en || pat_bram_dout != 64'h0) begin
                                 stream_word64 <= pat_bram_dout;
                                 stream_valid  <= 1'b1;
                             end
-                            if ((words_done + 9'd1) >= line_words)
+                            if (words_rem == 9'd1)
                                 state <= S_NEXT_DESC;
                         end
                     endcase
@@ -831,14 +835,14 @@ module sprite_engine_dma (
                     begin: pl_blk
                         reg pl_push;
                         reg pl_pop;
-                        pl_push = avm_readdatavalid && pl_burst_active && (pl_words_fetched < line_words);
+                        pl_push = avm_readdatavalid && pl_burst_active && (pl_fetch_rem != 9'd0);
                         pl_pop  = 1'b0;
 
                         // Producer: Prefetch 4-beat bursts into 4 KiB Preload-FIFO (drain all 4 beats)
                         if (!pl_burst_active) begin
-                            if ((pl_words_streamed >= line_words)) begin
+                            if (words_rem == 9'd0) begin
                                 state <= S_NEXT_DESC;
-                            end else if (pl_words_fetched < line_words && (pl_count <= 10'd508)) begin
+                            end else if ((pl_fetch_rem != 9'd0) && (pl_count <= 10'd508)) begin
                                 avm_address <= cur_line_data_addr + {20'd0, pl_words_fetched, 3'b000};
                                 avm_read    <= 1'b1;
                                 if (avm_read && !avm_waitrequest) begin
@@ -848,9 +852,10 @@ module sprite_engine_dma (
                                 end
                             end
                         end else if (avm_readdatavalid) begin
-                            if (pl_words_fetched < line_words) begin
+                            if (pl_fetch_rem != 9'd0) begin
                                 pl_wr_ptr        <= pl_wr_ptr + 9'd1;
                                 pl_words_fetched <= pl_words_fetched + 9'd1;
+                                pl_fetch_rem     <= pl_fetch_rem - 9'd1;
                             end
                             if (pl_burst_rem == 2'd0)
                                 pl_burst_active <= 1'b0;
@@ -860,13 +865,14 @@ module sprite_engine_dma (
 
                         // Consumer: Stream out of Preload-FIFO to Unpacker
                         if (!pl_rd_stage) begin
-                            if (pl_count > 10'd0 && (pl_words_streamed < line_words) && stream_ack)
+                            if (pl_count > 10'd0 && (words_rem != 9'd0) && stream_ack)
                                 pl_rd_stage <= 1'b1;
                         end else begin
                             pl_rd_stage       <= 1'b0;
                             pl_pop            = 1'b1;
                             pl_rd_ptr         <= pl_rd_ptr + 9'd1;
                             pl_words_streamed <= pl_words_streamed + 9'd1;
+                            words_rem         <= words_rem - 9'd1;
                             if (!zero_skip_en || pl_bram_dout != 64'h0) begin
                                 stream_word64 <= pl_bram_dout;
                                 stream_valid  <= 1'b1;

@@ -329,6 +329,9 @@ module sprite_engine (
     reg [3:0]  s0_alpha_raw;
 
     reg        dec_in_valid;
+    reg        line_is_clut;
+    reg        line_is_rgb565;
+    reg        line_is_argb32;
     reg [30:0] dec_ham31;
     reg [7:0]  dec_in_alpha;
     reg        dec_in_opaque;
@@ -521,6 +524,9 @@ module sprite_engine (
             line_ham_alpha_bits <= 3'd0;
             line_first_bw       <= 6'd8;
             line_first_shift    <= 6'd8;
+            line_is_clut        <= 1'b1;
+            line_is_rgb565      <= 1'b0;
+            line_is_argb32      <= 1'b0;
         end else if (spr_start_line) begin
             fifo_wr_ptr   <= 2'd0;
             fifo_rd_ptr   <= 2'd0;
@@ -547,6 +553,9 @@ module sprite_engine (
             line_ham_alpha_bits <= start_ham_alpha_bits_comb;
             line_first_bw       <= first_bw_comb;
             line_first_shift    <= first_bw_comb + {3'd0, start_ham_alpha_bits_comb};
+            line_is_clut        <= (spr_fmt[5:3] == 3'b000);
+            line_is_rgb565      <= (spr_fmt == 6'd8);
+            line_is_argb32      <= (spr_fmt == 6'd9);
         end else begin
             s0_valid     <= 1'b0;
             dec_in_valid <= 1'b0;
@@ -590,27 +599,27 @@ module sprite_engine (
                 dec_in_valid      <= 1'b1;
                 dec_in_alpha_mode <= s0_alpha_mode;
                 dec_in_alpha_raw  <= s0_alpha_raw;
-                if ((spr_fmt[5:3] == 3'b000) && (s0_raw_code == 32'h0)) begin
+                if (line_is_clut && (s0_raw_code == 32'h0)) begin
                     // CLUT 1..8 index 0 = transparent
                     dec_ham31     <= {1'b1, 6'd0, 24'h000000};
                     dec_in_alpha  <= 8'h00;
                     dec_in_opaque <= 1'b0;
-                end else if ((spr_fmt == 6'd8) && (s0_raw_code[15:0] == 16'hF81F)) begin
+                end else if (line_is_rgb565 && (s0_raw_code[15:0] == 16'hF81F)) begin
                     // RGB565 magic-pink 0xF81F = transparent (0x0000 black is opaque)
                     dec_ham31     <= {1'b1, 6'd0, 24'h000000};
                     dec_in_alpha  <= 8'h00;
                     dec_in_opaque <= 1'b0;
-                end else if (spr_fmt[5:3] == 3'b000) begin
+                end else if (line_is_clut) begin
                     // CLUT 1..8
                     dec_ham31     <= {1'b1, 6'd0, dec_pal_data};
                     dec_in_alpha  <= spr_alpha;
                     dec_in_opaque <= 1'b1;
-                end else if (spr_fmt == 6'd8) begin
+                end else if (line_is_rgb565) begin
                     // RGB565 Direct
                     dec_ham31     <= {1'b1, 6'd0, s0_raw_code[15:11], 3'b000, s0_raw_code[10:5], 2'b00, s0_raw_code[4:0], 3'b000};
                     dec_in_alpha  <= spr_alpha;
                     dec_in_opaque <= 1'b1;
-                end else if (spr_fmt == 6'd9) begin
+                end else if (line_is_argb32) begin
                     // ARGB32 Direct (global_alpha * pixel_alpha in u_decoder)
                     dec_ham31     <= {1'b1, 6'd0, s0_raw_code[23:0]};
                     dec_in_alpha  <= s0_raw_code[31:24];
