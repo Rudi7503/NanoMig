@@ -132,13 +132,23 @@ wire bit_hid = mcu_hid_din[bit_idx];
 wire bit_osd = mcu_osd_din[bit_idx];
 wire bit_sdc = mcu_sdc_din[bit_idx];
 
-// Direct mux from registered bit_idx / spi_target_is* / ss_high (saves 1 full clk_85m cycle = 11.68 ns on MISO,
-// and keeps spi_target_is* -> spi_dir_obuf to <= 2 LUT levels so spi_dir stays <= 13.8 ns regardless of PnR seed):
-assign spi_io_dout = !ss_high && (
+wire spi_dout_next = !ss_high && (
     (spi_target_is0 && bit_sys) ||
     (spi_target_is1 && bit_hid) ||
     (spi_target_is2 && bit_osd) ||
     (spi_target_is3 && bit_sdc));
-assign pmod_io_dout = spi_io_dout;
+
+// Half-cycle (negedge clk_fast = +5.84 ns) IOB-packable registers:
+// Saves 1/2 clk_85m cycle vs posedge (12.0 ns <= 13.8 ns vs 17.8 ns) while eliminating
+// random 5-7 ns PnR fabric-to-pad routing to U13 (IOB169[A]).
+(* syn_useioff = 1 *) reg spi_io_dout_r  = 1'b0;
+reg pmod_io_dout_r = 1'b0;
+always @(negedge clk_fast) begin
+    spi_io_dout_r  <= spi_dout_next;
+    pmod_io_dout_r <= spi_dout_next;
+end
+
+assign spi_io_dout  = spi_io_dout_r;
+assign pmod_io_dout = pmod_io_dout_r;
 
 endmodule

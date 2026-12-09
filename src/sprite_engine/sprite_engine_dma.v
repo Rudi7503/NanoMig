@@ -263,6 +263,8 @@ module sprite_engine_dma (
     reg [7:0]         eval_small_words;
     reg [14:0]        eval_spr_w_px;
     reg               d_height_zero;
+    reg               d_width_b_zero;
+    reg               cur_y_lt_300;
 
     // Latched descriptor fields (Motorola Big-Endian Revision 4: 16 Bytes)
     reg signed [15:0] d_y_pos;
@@ -390,6 +392,8 @@ module sprite_engine_dma (
             pat_bram_addr          <= 11'd0;
             pat_bram_din           <= 64'd0;
             pat_bram_we            <= 1'b0;
+            d_width_b_zero         <= 1'b0;
+            cur_y_lt_300           <= 1'b0;
         end else begin
             stream_valid <= 1'b0;
             spr_start_line <= 1'b0;
@@ -543,6 +547,8 @@ module sprite_engine_dma (
 
                 S_EVAL_PREP: begin
                     d_height_zero     <= (d_height == 16'd0);
+                    d_width_b_zero    <= (d_width_b == 8'd0);
+                    cur_y_lt_300      <= !cur_y[11] && (cur_y < 12'sd300);
                     eval_small_sprite <= is_small_sprite;
                     eval_small_words  <= small_words_calc[7:0];
                     eval_spr_w_px     <= calc_spr_w_px(eval_eff_w, d_fmt[5:0]);
@@ -565,7 +571,7 @@ module sprite_engine_dma (
                             default: src_y = eval_dy;
                         endcase
                         eval_past_end     <= !eval_dy[15] && (src_y >= d_height);
-                        eval_vis          <= !d_height_zero && (d_prio != 8'h00) && (d_width_b != 8'd0) && !eval_dy[15] && (src_y < d_height);
+                        eval_vis          <= !d_height_zero && (d_prio != 8'h00) && !d_width_b_zero && !eval_dy[15] && (src_y < d_height);
                         eval_rel_y        <= d_ctrl[7] ? (d_height - 16'd1 - src_y) : src_y;
                         pat_hit_vec_w = 16'd0;
                         for (idx_k = 0; idx_k < 16; idx_k = idx_k + 1)
@@ -593,7 +599,7 @@ module sprite_engine_dma (
                         end else begin
                             state <= S_DONE;
                         end
-                    end else if (y_sorted_en && eval_past_end && !cur_y[11] && (cur_y < 12'sd300)) begin
+                    end else if (y_sorted_en && eval_past_end && cur_y_lt_300) begin
                         // Expired above cur_y: skip (L advances, S stays)
                         state <= S_NEXT_DESC;
                     end else if (eval_vis) begin
