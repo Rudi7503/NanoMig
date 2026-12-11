@@ -61,8 +61,6 @@ reg [7:0] spi_target    = 8'd0;
 reg [7:0] spi_in_data   = 8'd0;
 reg [3:0] spi_in_cnt    = 4'd0;
 reg       spi_cnt_is7   = 1'b0;
-reg       spi_cnt_is0   = 1'b1;
-reg       spi_dout_reg  = 1'b0;
 reg       spi_in_nz     = 1'b0;
 reg       spi_target_is0 = 1'b0;
 reg       spi_target_is1 = 1'b0;
@@ -78,8 +76,6 @@ always @(posedge clk_fast) begin
         spi_cnt        <= 3'd0;
         spi_in_cnt     <= 4'd0;
         spi_cnt_is7    <= 1'b0;
-        spi_cnt_is0    <= 1'b1;
-        spi_dout_reg   <= 1'b0;
         spi_in_nz      <= 1'b0;
         spi_target_is0 <= 1'b0;
         spi_target_is1 <= 1'b0;
@@ -88,14 +84,6 @@ always @(posedge clk_fast) begin
     end else if (sclk_fall) begin
         spi_cnt     <= spi_cnt + 3'd1;
         spi_cnt_is7 <= (spi_cnt == 3'd6);
-        spi_cnt_is0 <= (spi_cnt == 3'd7);
-        if (spi_cnt != 3'd7) begin
-            spi_dout_reg <=
-                (spi_target_is0 && mcu_sys_din[3'd6 - spi_cnt]) ||
-                (spi_target_is1 && mcu_hid_din[3'd6 - spi_cnt]) ||
-                (spi_target_is2 && mcu_osd_din[3'd6 - spi_cnt]) ||
-                (spi_target_is3 && mcu_sdc_din[3'd6 - spi_cnt]);
-        end
         spi_sr_in   <= { spi_sr_in[5:0], din_s[1] };
 
         if (spi_cnt_is7) begin
@@ -138,15 +126,24 @@ assign mcu_hid_strobe = strobe_28 && (spi_target == 8'd1);
 assign mcu_osd_strobe = strobe_28 && (spi_target == 8'd2);
 assign mcu_sdc_strobe = strobe_28 && (spi_target == 8'd3);
 
-wire spi_bit7 =
-    (spi_target_is0 && mcu_sys_din[7]) ||
-    (spi_target_is1 && mcu_hid_din[7]) ||
-    (spi_target_is2 && mcu_osd_din[7]) ||
-    (spi_target_is3 && mcu_sdc_din[7]);
+wire [2:0] bit_idx = ~spi_cnt;
+wire bit_sys = mcu_sys_din[bit_idx];
+wire bit_hid = mcu_hid_din[bit_idx];
+wire bit_osd = mcu_osd_din[bit_idx];
+wire bit_sdc = mcu_sdc_din[bit_idx];
 
-// Strictly combinational for bit 7 (on byte_done wrap 7->0) and pre-registered for bits 6..0,
-// eliminating the 8:1 spi_cnt mux from the spi_dir output path (Rule 19/20).
-assign spi_io_dout  = ss_high ? 1'b0 : (spi_cnt_is0 ? spi_bit7 : spi_dout_reg);
-assign pmod_io_dout = spi_io_dout;
+// Strictly combinational MISO (Rule 19/20): do NOT register on posedge or negedge clk_fast
+// (clk28 targets osd/sd_card update mcu_*_din after byte_done, and negedge adds +5.842 ns).
+// Register pmod_io_dout separately so spi_io_dout (FANOUT=1) is not pulled toward V19 (pmod_companion_dout).
+assign spi_io_dout = !ss_high && (
+    (spi_target_is0 && bit_sys) ||
+    (spi_target_is1 && bit_hid) ||
+    (spi_target_is2 && bit_osd) ||
+    (spi_target_is3 && bit_sdc));
+
+reg pmod_io_dout_r = 1'b0;
+always @(posedge clk_fast)
+    pmod_io_dout_r <= spi_io_dout;
+assign pmod_io_dout = pmod_io_dout_r;
 
 endmodule
