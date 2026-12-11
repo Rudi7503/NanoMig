@@ -253,6 +253,13 @@ module sprite_engine_dma (
     localparam S_DONE          = 5'd17;
     localparam S_PAT_COMMIT    = 5'd18;
     localparam S_COMPACT_TAIL  = 5'd19;
+    localparam S_PAT_PREF_RD0  = 5'd20;
+    localparam S_PAT_PREF_RD1  = 5'd21;
+    localparam S_PAT_PREF_RD2  = 5'd22;
+    localparam S_PAT_PREF_CHK  = 5'd23;
+    localparam S_PAT_PREF_CHK2 = 5'd24;
+    localparam S_PAT_PREF_DEC  = 5'd25;
+    localparam S_PAT_PREF_NEXT = 5'd26;
 
     reg [4:0]  state;
     reg signed [15:0] eval_dy;
@@ -268,6 +275,8 @@ module sprite_engine_dma (
     reg [63:0]        desc_pref_w1;
     reg [9:0]         scan_rd_p2;
     reg               scan_next2_in_cache;
+    reg               pat_pref_mode;
+    reg [9:0]         pat_pref_idx;
     wire [9:0]        scan_rd_next = scan_rd_idx + 10'd1;
     reg               d_height_zero;
     reg               d_width_b_zero;
@@ -407,6 +416,8 @@ module sprite_engine_dma (
             desc_pref_w1           <= 64'd0;
             scan_rd_p2             <= 10'd0;
             scan_next2_in_cache    <= 1'b0;
+            pat_pref_mode          <= 1'b0;
+            pat_pref_idx           <= 10'd0;
         end else begin
             stream_valid <= 1'b0;
             spr_start_line <= 1'b0;
@@ -426,6 +437,7 @@ module sprite_engine_dma (
                 desc_count         <= 10'd0;
                 compact_wr1_pending<= 1'b0;
                 desc_pref_valid    <= 1'b0;
+                pat_pref_idx       <= 10'd0;
                 desc_fetch_addr    <= ptr_updated ? staged_ptr : active_ptr;
                 desc_cached_base   <= ptr_updated ? staged_ptr : active_ptr;
                 desc_list_end      <= 1'b0;
@@ -447,6 +459,7 @@ module sprite_engine_dma (
                         if (desc_cached_base != active_ptr) begin
                             // First frame or pointer changed without VBlank pulse
                             desc_count        <= 10'd0;
+                            pat_pref_idx      <= 10'd0;
                             desc_fetch_addr   <= active_ptr;
                             desc_cached_base  <= active_ptr;
                             desc_list_end     <= 1'b0;
@@ -459,6 +472,12 @@ module sprite_engine_dma (
                         // Background prefetch of descriptor pairs during VBlank / idle / active display
                         desc_prefetch_mode <= 1'b1;
                         state              <= S_DESC_FETCH;
+                    end else if (engine_en && active_ptr_nonzero &&
+                                 (desc_cached_base == active_ptr) && (pat_pref_idx < desc_count)) begin
+                        // Background VBlank/idle Pattern-Cache pre-warming for small sprites (<= 1024B)
+                        pat_pref_mode  <= 1'b1;
+                        desc_bram_addr <= {pat_pref_idx[8:0], 1'b0};
+                        state          <= S_PAT_PREF_RD0;
                     end
                 end
 
@@ -846,12 +865,17 @@ module sprite_engine_dma (
 
                 // --- Pattern Cache Miss: Load ONLY Actual Sprite Size (drain full 4-beat burst) ---
                 S_PAT_FILL_REQ: begin
-                    avm_address <= d_data_ptr + {21'd0, pat_fill_idx, 3'b000};
-                    avm_read    <= 1'b1;
-                    if (avm_read && !avm_waitrequest) begin
-                        avm_read      <= 1'b0;
-                        desc_beat_cnt <= 2'd0;
-                        state         <= S_PAT_FILL_WAIT;
+                    if (pat_pref_mode && (start_line || pending_start_line) && !avm_read) begin
+                        pat_pref_mode <= 1'b0;
+                        state         <= S_IDLE;
+                    end else begin
+                        avm_address <= d_data_ptr + {21'd0, pat_fill_idx, 3'b000};
+                        avm_read    <= 1'b1;
+                        if (avm_read && !avm_waitrequest) begin
+                            avm_read      <= 1'b0;
+                            desc_beat_cnt <= 2'd0;
+                            state         <= S_PAT_FILL_WAIT;
+                        end
                     end
                 end
 
@@ -882,8 +906,86 @@ module sprite_engine_dma (
                     pat_tag_words[pat_active_slot] <= pat_req_words;
                     pat_tag_valid[pat_active_slot] <= 1'b1;
                     pat_nru[pat_active_slot]       <= 2'd1;
-                    pat_rd_stage                   <= 2'd0;
-                    state                          <= S_PAT_STREAM;
+                    if (pat_pref_mode) begin
+                        pat_pref_idx <= pat_pref_idx + 10'd1;
+                        state        <= S_PAT_PREF_NEXT;
+                    end else begin
+                        pat_rd_stage <= 2'd0;
+                        state        <= S_PAT_STREAM;
+                    end
+                end
+
+                // --- VBlank/Idle Pattern-Cache Pre-Warming for small sprites (<= 1024B) ---
+                S_PAT_PREF_RD0: begin
+                    desc_bram_addr <= {pat_pref_idx[8:0], 1'b1};
+                    state          <= S_PAT_PREF_RD1;
+                end
+
+                S_PAT_PREF_RD1: begin
+                    d_data_ptr <= desc_bram_dout[31:0];
+                    state      <= S_PAT_PREF_RD2;
+                end
+
+                S_PAT_PREF_RD2: begin
+                    d_height  <= desc_bram_dout[63:48];
+                    d_width_b <= desc_bram_dout[47:40];
+                    for (idx_k = 0; idx_k < 16; idx_k = idx_k + 1) begin
+                        pat_hit_lo[idx_k] <= pat_tag_valid[idx_k] && (pat_tag_ptr[idx_k][15:5]  == d_data_ptr[15:5]);
+                        pat_hit_hi[idx_k] <= (pat_tag_ptr[idx_k][31:16] == d_data_ptr[31:16]);
+                    end
+                    state <= S_PAT_PREF_CHK;
+                end
+
+                S_PAT_PREF_CHK: begin
+                    d_height_zero     <= (d_height == 16'd0);
+                    eval_small_sprite <= is_small_sprite;
+                    eval_small_words  <= small_words_calc[7:0];
+                    pat_addr_hit      <= pat_hit_lo & pat_hit_hi;
+                    state             <= S_PAT_PREF_CHK2;
+                end
+
+                S_PAT_PREF_CHK2: begin
+                    begin: pat_pref_chk2_blk
+                        reg [15:0] pat_pref_hit_v;
+                        pat_pref_hit_v = 16'd0;
+                        for (idx_k = 0; idx_k < 16; idx_k = idx_k + 1)
+                            pat_pref_hit_v[idx_k] = pat_addr_hit[idx_k] &&
+                                                    (pat_tag_words[idx_k] >= eval_small_words);
+                        pat_hit_any <= |pat_pref_hit_v;
+                    end
+                    state <= S_PAT_PREF_DEC;
+                end
+
+                S_PAT_PREF_DEC: begin
+                    if (start_line || pending_start_line) begin
+                        pat_pref_mode <= 1'b0;
+                        state         <= S_IDLE;
+                    end else if (d_height_zero) begin
+                        pat_pref_idx  <= desc_count;
+                        pat_pref_mode <= 1'b0;
+                        state         <= S_IDLE;
+                    end else if (eval_small_sprite && !pat_hit_any) begin
+                        pat_req_words  <= eval_small_words;
+                        pat_fill_rem   <= eval_small_words;
+                        pat_scan_idx   <= 4'd0;
+                        pat_fill_idx   <= 8'd0;
+                        pat_free_found <= 1'b0;
+                        pat_zero_found <= 1'b0;
+                        state          <= S_PAT_LOOKUP;
+                    end else begin
+                        pat_pref_idx <= pat_pref_idx + 10'd1;
+                        state        <= S_PAT_PREF_NEXT;
+                    end
+                end
+
+                S_PAT_PREF_NEXT: begin
+                    if (start_line || pending_start_line || (pat_pref_idx >= desc_count)) begin
+                        pat_pref_mode <= 1'b0;
+                        state         <= S_IDLE;
+                    end else begin
+                        desc_bram_addr <= {pat_pref_idx[8:0], 1'b0};
+                        state          <= S_PAT_PREF_RD0;
+                    end
                 end
 
                 // --- Stream from Pattern Cache BSRAM (0 RAM Accesses) ---
