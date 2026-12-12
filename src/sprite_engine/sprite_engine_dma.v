@@ -134,7 +134,9 @@ module sprite_engine_dma (
             4'd0: reg_rdata = active_ptr[31:16];
             4'd1: reg_rdata = active_ptr[15:0];
             4'd2: reg_rdata = {12'd0, y_sorted_en, cap_en, zero_skip_en, engine_en};
-            4'd3: reg_rdata = {15'd0, line_done};
+            4'd3: reg_rdata = {stat_overrun_lat, 6'd0, stat_overflow_lat, line_done};
+            4'd4: reg_rdata = {6'd0, stat_max_spr_lat};
+            4'd5: reg_rdata = stat_max_cyc_lat;
             default: reg_rdata = 16'h0000;
         endcase
     end
@@ -277,6 +279,17 @@ module sprite_engine_dma (
     reg               scan_next2_in_cache;
     reg               pat_pref_mode;
     reg [9:0]         pat_pref_idx;
+    reg               frame_overflow;
+    reg [7:0]         overrun_cnt;
+    reg [9:0]         cur_line_spr_cnt;
+    reg [9:0]         max_spr_per_line;
+    reg               line_perf_active;
+    reg [15:0]        cur_line_cyc;
+    reg [15:0]        max_line_cyc;
+    reg               stat_overflow_lat;
+    reg [7:0]         stat_overrun_lat;
+    reg [9:0]         stat_max_spr_lat;
+    reg [15:0]        stat_max_cyc_lat;
     wire [9:0]        scan_rd_next = scan_rd_idx + 10'd1;
     reg               d_height_zero;
     reg               d_width_b_zero;
@@ -418,6 +431,17 @@ module sprite_engine_dma (
             scan_next2_in_cache    <= 1'b0;
             pat_pref_mode          <= 1'b0;
             pat_pref_idx           <= 10'd0;
+            frame_overflow         <= 1'b0;
+            overrun_cnt            <= 8'd0;
+            cur_line_spr_cnt       <= 10'd0;
+            max_spr_per_line       <= 10'd0;
+            line_perf_active       <= 1'b0;
+            cur_line_cyc           <= 16'd0;
+            max_line_cyc           <= 16'd0;
+            stat_overflow_lat      <= 1'b0;
+            stat_overrun_lat       <= 8'd0;
+            stat_max_spr_lat       <= 10'd0;
+            stat_max_cyc_lat       <= 16'd0;
         end else begin
             stream_valid <= 1'b0;
             spr_start_line <= 1'b0;
@@ -429,11 +453,27 @@ module sprite_engine_dma (
                 desc_bram_din       <= compact_wr1_data;
                 compact_wr1_pending <= 1'b0;
             end
-            if (start_line && (state != S_IDLE))
+            if (line_perf_active && (cur_line_cyc != 16'hFFFF))
+                cur_line_cyc <= cur_line_cyc + 16'd1;
+            if (start_line && (state != S_IDLE)) begin
                 pending_start_line <= 1'b1;
+                if (!pat_pref_mode && !desc_prefetch_mode) begin
+                    frame_overflow <= 1'b1;
+                    if (overrun_cnt != 8'hFF)
+                        overrun_cnt <= overrun_cnt + 8'd1;
+                end
+            end
 
-            // VBlank: 1-cycle cache invalidate for descriptor & pattern caches
+            // VBlank: 1-cycle cache invalidate for descriptor & pattern caches + latch frame perf stats
             if (vblank_pulse) begin
+                stat_overflow_lat  <= frame_overflow;
+                stat_overrun_lat   <= overrun_cnt;
+                stat_max_spr_lat   <= max_spr_per_line;
+                stat_max_cyc_lat   <= max_line_cyc;
+                frame_overflow     <= 1'b0;
+                overrun_cnt        <= 8'd0;
+                max_spr_per_line   <= 10'd0;
+                max_line_cyc       <= 16'd0;
                 desc_count         <= 10'd0;
                 compact_wr1_pending<= 1'b0;
                 desc_pref_valid    <= 1'b0;
@@ -456,6 +496,9 @@ module sprite_engine_dma (
                         desc_pref_valid    <= 1'b0;
                         scan_rd_idx        <= 10'd0;
                         scan_wr_idx        <= 10'd0;
+                        cur_line_spr_cnt   <= 10'd0;
+                        cur_line_cyc       <= 16'd0;
+                        line_perf_active   <= 1'b1;
                         if (desc_cached_base != active_ptr) begin
                             // First frame or pointer changed without VBlank pulse
                             desc_count        <= 10'd0;
@@ -692,6 +735,7 @@ module sprite_engine_dma (
                             scan_wr_idx <= scan_wr_idx + 10'd1;
                             words_rem          <= line_words;
                             words_done         <= 9'd0;
+                            cur_line_spr_cnt   <= cur_line_spr_cnt + 10'd1;
                             cur_line_data_addr <= d_data_ptr + ({16'd0, eval_rel_y} * {24'd0, eval_eff_w} * 8);
 
                             sprite_active  <= 1'b1;
@@ -1102,9 +1146,14 @@ module sprite_engine_dma (
                 end
 
                 S_DONE: begin
-                    sprite_active <= 1'b0;
-                    line_done     <= 1'b1;
-                    state         <= S_IDLE;
+                    sprite_active    <= 1'b0;
+                    line_done        <= 1'b1;
+                    line_perf_active <= 1'b0;
+                    if (cur_line_spr_cnt > max_spr_per_line)
+                        max_spr_per_line <= cur_line_spr_cnt;
+                    if (cur_line_cyc > max_line_cyc)
+                        max_line_cyc <= cur_line_cyc;
+                    state            <= S_IDLE;
                 end
             endcase
         end

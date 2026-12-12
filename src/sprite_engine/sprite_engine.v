@@ -68,7 +68,11 @@ module sprite_engine (
     // ----------------------------------------------------------------
     wire dma_engine_en;
     wire dma_cap_en;
-    wire [3:0] dma_addr_mux = (reg_addr == 4'd6) ? 4'd3 : reg_addr;
+    wire [3:0] dma_addr_mux =
+        (reg_addr == 4'd6) ? 4'd3 :
+        (reg_addr == 4'd7) ? 4'd4 :
+        (reg_addr == 4'd8) ? 4'd5 :
+        reg_addr;
     reg  pal_reg_we;
 
     reg [7:0]  pal_write_addr;
@@ -178,9 +182,9 @@ module sprite_engine (
             4'd3: reg_rdata = {8'h00, pal_write_addr};
             4'd4: reg_rdata = {8'h00, pal_qa[23:16]};
             4'd5: reg_rdata = pal_qa[15:0];
-            4'd6: reg_rdata = dma_reg_rdata;          // STATUS (line_done)
-            4'd7: reg_rdata = 16'h0000;
-            4'd8: reg_rdata = 16'h0000;
+            4'd6: reg_rdata = dma_reg_rdata;          // STATUS (line_done, frame_overflow, overrun_cnt)
+            4'd7: reg_rdata = dma_reg_rdata;          // PERF_SPR (max_spr_per_line latched at VBlank)
+            4'd8: reg_rdata = dma_reg_rdata;          // PERF_CYC (max_line_cyc latched at VBlank)
             4'd9, 4'd10, 4'd11, 4'd12: reg_rdata = cap_reg_rdata;
             4'd13: reg_rdata = {15'd0, cap_done};
             default: reg_rdata = 16'h0000;

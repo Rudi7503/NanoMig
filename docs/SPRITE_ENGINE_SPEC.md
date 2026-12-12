@@ -356,6 +356,14 @@ Die im HUD angezeigte Zeilenlast ist als **`Decoder-Operationsschätzung ohne DM
   * `$DFF590`: `SPR_MAX_BUSY` (Maximale Decoder-Busy-Takte einer Zeile).
   * `$DFF592`: `SPR_DMA_STALL` (Wartezyklen auf Speicherdaten).
   * `$DFF594`: `SPR_OVERRUN_CNT` (Anzahl unvollständiger Zeilenbudgets / Drain-Timeouts).
+* **Aktuelle Tang-Console-138K-Registerbelegung (`$DFF820..$DFF83E`, Wort-Offsets `0..15`):**
+  * `$DFF820` / `$DFF822` (`0..1`): `SPR_LIST_PTR_HI` / `SPR_LIST_PTR_LO` (32-Bit Descriptor-Listen-Zeiger, VBlank-atomar).
+  * `$DFF824` (`2`): `SPR_CTRL` (Bit 0: `engine_en`, Bit 1: `zero_skip_en`, Bit 2: `cap_en`, Bit 3: `y_sorted_en`).
+  * `$DFF826` / `$DFF828` / `$DFF82A` (`3..5`): `SPR_PAL_ADDR`, `SPR_PAL_DATA_H`, `SPR_PAL_DATA_L` (256×24-Bit Palette).
+  * `$DFF82C` (`6`): `SPR_STATUS` (R) — Bit `0`: `line_done` (live), Bit `1`: `frame_overflow` (am VBlank gelatcht), Bits `[15:8]`: `overrun_cnt[7:0]` (gesättigter Scanline-Überlaufzähler `0..255` des vorherigen Frames, am VBlank gelatcht).
+  * `$DFF82E` (`7`): `SPR_PERF_SPR` (R) — Bits `[9:0]`: `max_spr_per_line` (maximale Anzahl gerenderter Sprites in einer Scanline des vorherigen Frames, am VBlank gelatcht).
+  * `$DFF830` (`8`): `SPR_PERF_CYC` (R) — Bits `[15:0]`: `max_line_cyc` (maximale `clk85`-Render-Takte einer Scanline des vorherigen Frames, am VBlank gelatcht; `5.477` ≈ 100 % PAL-Scanline bei `85,59 MHz`).
+  * `$DFF832..$DFF83A` (`9..13`): Capture-Debug-Register (`CAP_LINE`, `CAP_ADDR`, `CAP_DATA_H/L`, `CAP_DONE`).
 
 ### 8.2 Offizielle Versionierte Test-Suite (`fixtures/sprite_engine_fixtures_v4.json`)
 Zur dauerhaften Qualitätssicherung und für Cross-Renderer-Vergleiche zwischen Python, Browser-JS und FPGA-Simulatoren liegt die versionierte Test-Suite vor:
