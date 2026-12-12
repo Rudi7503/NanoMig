@@ -61,6 +61,9 @@ AUD_BQ_A1       EQU $16
 AUD_BQ_A2       EQU $18
 AUD_CMD         EQU $1A
 AUD_DELAY       EQU $1C
+SPR_STATUS      EQU $DFF82C
+SPR_PERF_SPR    EQU $DFF82E
+SPR_PERF_CYC    EQU $DFF830
 MAX_SPRITES     EQU 128
 NUM_OBJS         EQU 10
 TOTAL_SPRITES    EQU 12                 ; 2 BG halves + 10 roadside objects
@@ -359,8 +362,13 @@ Start:
                 MOVE.B  #$FF,(A4)+              ; +13 alpha = $FF
                 MOVE.W  #$0041,(A4)+            ; +14 ctrl = 2x X-scale + H_FLIP
 
-                ; Update 32ch Audio Biquad LFO
+                ; Update 32ch Audio Biquad LFO & live Top-Bar telemetry every 8 frames
                 BSR     Update_Road_Audio
+                MOVE.L  FrameCnt,D0
+                ANDI.W  #7,D0
+                BNE.S   .skip_hud
+                BSR     Draw_Top_Bar
+.skip_hud:
 
                 ; 2) Stage 0: 10 full mipmap objects (12 spr)
                 ;    Stage 1/2/3: 8/16/31 objects split into 4 x (64x16 = 1024B) Pattern-Cache tiles (34/66/126 spr)
@@ -610,13 +618,60 @@ Start:
 
 
 ; ==============================================================================
-; Top Status Bar Update (shows exact active Sprite count in y=0..15)
+; Top Status Bar Update (live hardware telemetry from $DFF82C..$DFF830)
 ; ==============================================================================
+FmtDec5:
+                ANDI.L  #$FFFF,D0
+                DIVU.W  #10000,D0
+                ADDI.B  #'0',D0
+                MOVE.B  D0,(A0)+
+                SWAP    D0
+                ANDI.L  #$FFFF,D0
+                DIVU.W  #1000,D0
+                ADDI.B  #'0',D0
+                MOVE.B  D0,(A0)+
+                SWAP    D0
+FmtDec3:
+                ANDI.L  #$FFFF,D0
+                DIVU.W  #100,D0
+                ADDI.B  #'0',D0
+                MOVE.B  D0,(A0)+
+                SWAP    D0
+                ANDI.L  #$FFFF,D0
+                DIVU.W  #10,D0
+                ADDI.B  #'0',D0
+                MOVE.B  D0,(A0)+
+                SWAP    D0
+                ADDI.B  #'0',D0
+                MOVE.B  D0,(A0)+
+                RTS
+
 Draw_Top_Bar:
                 MOVEM.L D2-D3/A2/A6,-(SP)
                 MOVE.L  ScreenPtr,D0
-                BEQ.S   .dtb_done
-                MOVE.L  D0,A2
+                BEQ     .dtb_done
+
+                ; Format live counters into StatusBuf
+                LEA     StatusBuf+4,A0
+                MOVE.W  CurTotalSpr,D0
+                BSR.S   FmtDec3                 ; "SPR:xxx"
+
+                LEA     StatusBuf+13,A0
+                MOVE.W  SPR_PERF_SPR,D0
+                ANDI.W  #$03FF,D0
+                BSR.S   FmtDec3                 ; "MAX:xxx"
+
+                LEA     StatusBuf+21,A0
+                MOVE.W  SPR_PERF_CYC,D0
+                BSR     FmtDec5                 ; "CYC:xxxxx"
+
+                LEA     StatusBuf+31,A0
+                MOVE.W  SPR_STATUS,D0
+                LSR.W   #8,D0
+                ANDI.W  #$00FF,D0
+                BSR.S   FmtDec3                 ; "OVR:xxx"
+
+                MOVE.L  ScreenPtr,A2
                 MOVE.L  GfxBase,A6
 
                 ; Clear top bar (0,0)-(639,15)
@@ -630,7 +685,7 @@ Draw_Top_Bar:
                 MOVEQ   #15,D3
                 JSR     _LVORectFill(A6)
 
-                ; Draw stage label
+                ; Draw live telemetry string
                 LEA     sc_RastPort(A2),A1
                 MOVEQ   #2,D0
                 JSR     _LVOSetAPen(A6)
@@ -639,14 +694,9 @@ Draw_Top_Bar:
                 MOVEQ   #11,D1
                 JSR     _LVOMove(A6)
 
-                MOVEQ   #0,D0
-                MOVE.W  StressStage,D0
-                ANDI.W  #3,D0
-                LSL.W   #2,D0
-                LEA     StageTxtPtrs,A0
-                MOVE.L  (A0,D0.W),A0
+                LEA     StatusBuf,A0
                 LEA     sc_RastPort(A2),A1
-                MOVEQ   #60,D0
+                MOVEQ   #StatusBufEnd-StatusBuf,D0
                 JSR     _LVOText(A6)
 .dtb_done:
                 MOVEM.L (SP)+,D2-D3/A2/A6
@@ -783,11 +833,8 @@ StageObjCounts: DC.W    10,8,16,31
 StageSprCounts: DC.W    12,34,66,126
 ; Screen Y step for a 16-line strip per y_scale (ctrl[5:3] = 0..7)
 StripStepYTab:  DC.W    16,32,64,8,4,2,1,1
-StageTxtPtrs:   DC.L    TxtStage0,TxtStage1,TxtStage2,TxtStage3
-TxtStage0:      DC.B    "Sprites:  12 (Mipmap) | 32ch Audio | [TAB=Cache] [RMB/ESC]  "
-TxtStage1:      DC.B    "Sprites:  34 (PatCache 64x16) | 32ch Audio | [TAB] [RMB/ESC]"
-TxtStage2:      DC.B    "Sprites:  66 (PatCache 64x16) | 32ch Audio | [TAB] [RMB/ESC]"
-TxtStage3:      DC.B    "Sprites: 126 (PatCache 64x16) | 32ch Audio | [TAB] [RMB/ESC]"
+StatusBuf:      DC.B    "SPR:012  MAX:000 CYC:00000 OVR:000  | 32ch Audio [TAB] [ESC]"
+StatusBufEnd:
                 EVEN
 
 ; 32 voices: wave(0=Saw,1=Sine), period, vol(L/R), ctrl
