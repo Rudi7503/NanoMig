@@ -9,7 +9,7 @@ create_clock -name clk_audio -period 500 -waveform {0 3} [get_nets {clk_audio}] 
 create_generated_clock -name clk28 -source [get_pins {pll_hdmi/u_pll/PLL_inst/CLKOUT0}] -master_clock clk_hdmi -divide_by 5 [get_pins {clk_div_5/clkdiv_inst/CLKOUT}]
 set_multicycle_path -from [get_clocks {clk28}] -to [get_clocks {clk85}]  -setup -start 2
 set_multicycle_path -from [get_clocks {clk28}] -to [get_clocks {clk85}]  -hold -start 2
-# mcu_spi_sync: req_85 -> req_28/strobe_28 (negedge clk28) is left UNEXEMPTED and checked synchronously (3.5 ns)!
+# Only the first toggle synchronizer stage is exempted. Keep s1 -> s2 timed.
 # spi_target/spi_in_data/req_start -> posedge clk28 consumers are guaranteed >= 21 ns (3 clk_hdmi cycles)
 # stable before strobe_28 fires on negedge->posedge clk28; bound directly with set_max_delay 14.0 (0 ns hold unchanged).
 set_false_path -from [get_regs {mcu/req_85*}] -to [get_regs {mcu/req_28_s1*}]
@@ -29,8 +29,8 @@ set_output_delay -clock clk85 -max 4.5 [get_ports {IO_sdram_dq[*] O_sdram_ba[*] 
 set_output_delay -clock clk85 -max 4.0 [get_ports {O_sdram_addr[*]}]
 set_output_delay -clock clk85 -min -1.0 [get_ports {IO_sdram_dq[*] O_sdram_addr[*] O_sdram_ba[*] O_sdram_dqm[*] O_sdram_cs_n O_sdram_ras_n O_sdram_cas_n O_sdram_wen_n}]
 
-# BL616 SPI signals: mcu_spi_sync + sysctrl run on clk85 (85.59 MHz) with registered spi_dout_reg
-# Bound inputs <= 5.5 ns and registered MISO <= 16.0 ns to U13 pad.
+# BL616 SPI signals: mcu_spi_sync + sysctrl run on clk85 (85.59 MHz) with combinational MISO
+# Bound inputs <= 4.5 ns and combinational MISO <= 13.8 ns to U13 pad.
 set_max_delay 4.5  -from [get_ports {spi_sclk spi_dat spi_csn}] -to [get_clocks {clk85}]
 set_max_delay 13.8 -from [get_clocks {clk85}] -to [get_ports {spi_dir}]
 set_max_delay 13.8 -from [get_clocks {clk28}] -to [get_ports {spi_dir}]

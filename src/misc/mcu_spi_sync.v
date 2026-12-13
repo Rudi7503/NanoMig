@@ -11,7 +11,9 @@
     MOSI & MISO sampled on falling edge.
 */
 
-module mcu_spi_sync (
+module mcu_spi_sync #(
+  parameter SDC_LOOKAHEAD = 0
+) (
   input        clk,          // local core clock (28.53 MHz, phase-locked 1:3 to clk_fast)
   input        clk_fast,     // fast global clock (85.59 MHz) for SPI oversampling & sysctrl
   input        reset,
@@ -37,7 +39,8 @@ module mcu_spi_sync (
   input  [7:0] mcu_hid_din,
   input  [7:0] mcu_osd_din,
   input  [7:0] mcu_sdc_din,
-  output [7:0] mcu_dout
+  output [7:0] mcu_dout,
+  input [1:0]  sdc_preview   // {valid, next MISO bit 7}, registered on clk
 );
 
 // 2-FF synchronizers in clk_fast domain (142.86 MHz)
@@ -133,7 +136,24 @@ wire [2:0] bit_idx = ~spi_cnt;
 wire bit_sys = mcu_sys_din[bit_idx];
 wire bit_hid = mcu_hid_din[bit_idx];
 wire bit_osd = mcu_osd_din[bit_idx];
-wire bit_sdc = mcu_sdc_din[bit_idx];
+// The return trip via strobe_28 can exceed one SPI bit. The SD endpoint
+// advertises only predictable MSBs, stable well before the last MOSI bit.
+// Sample the pair through two FFs and freeze it at the byte boundary.
+// Never advance SD state speculatively. SYS, HID and OSD stay untouched.
+(* syn_preserve = 1 *) reg [1:0] preview_meta = 0, preview_sync = 0;
+reg [1:0] preview_hold = 0;
+always @(posedge clk_fast) begin
+    preview_meta <= SDC_LOOKAHEAD ? sdc_preview : 2'b00;
+    preview_sync <= preview_meta;
+    if (ss_high)
+        preview_hold <= 0;
+    else if (byte_done)
+        preview_hold <= (spi_target_is3 && spi_in_nz && !mcu_start_fast)
+                      ? preview_sync : 2'b00;
+end
+wire [7:0] sdc_reply = {preview_hold[1] ? preview_hold[0] : mcu_sdc_din[7],
+                        mcu_sdc_din[6:0]};
+wire bit_sdc = sdc_reply[bit_idx];
 
 // Strictly combinational MISO (Rule 19/20): do NOT register on posedge or negedge clk_fast
 // (clk28 targets osd/sd_card update mcu_*_din after byte_done, and negedge adds +5.842 ns).

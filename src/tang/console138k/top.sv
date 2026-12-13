@@ -284,8 +284,10 @@ wire [7:0] sys_data_out;
 wire [7:0] hid_data_out;  
 wire [7:0] osd_data_out = 8'h55;  // OSD actually has no data output
 wire [7:0] sdc_data_out;
+wire [1:0] sdc_preview;
    
-mcu_spi_sync mcu (
+mcu_spi_sync #(.SDC_LOOKAHEAD(1)) mcu (
+     .sdc_preview(sdc_preview),
 	 .clk(clk_28m),
 	 .clk_fast(clk_85m),
 	 .reset(!pll_lock),
@@ -377,6 +379,7 @@ sd_card #(
     .data_start(mcu_start),
     .data_in(mcu_data_out),
     .data_out(sdc_data_out),
+    .spi_preview(sdc_preview),
 
     // output file/image information. Image size is e.g. used by fdc to 
     // translate between sector/track/side and lba sector
