@@ -112,13 +112,16 @@ assign mcu_sys_strobe = byte_done && spi_in_nz && spi_target_is0;
 assign mcu_start_fast = (spi_in_cnt == 4'd1);
 assign mcu_dout_fast  = { spi_sr_in, din_s[1] };
 
-// Race-free synchronous handoff from clk_fast (85.59 MHz) to clk (28.53 MHz) for hid/osd/sd_card:
-reg req_28 = 1'b0;
-reg strobe_28 = 1'b0;
+// Race-free 2-FF toggle synchronizer from clk_fast (85.59 MHz) to clk (28.53 MHz) for hid/osd/sd_card:
+(* syn_preserve = 1 *) reg req_28_s1 = 1'b0;
+(* syn_preserve = 1 *) reg req_28_s2 = 1'b0;
+reg req_28_s3 = 1'b0;
 always @(negedge clk) begin
-    req_28    <= req_85;
-    strobe_28 <= (req_85 != req_28);
+    req_28_s1 <= req_85;
+    req_28_s2 <= req_28_s1;
+    req_28_s3 <= req_28_s2;
 end
+wire strobe_28 = (req_28_s2 != req_28_s3);
 
 assign mcu_start      = req_start;
 assign mcu_dout       = spi_in_data;

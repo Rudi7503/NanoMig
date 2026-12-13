@@ -1877,10 +1877,21 @@ always @(*) begin
 end
 
 // BL616 / Keyboard / SPI LED-Diagnose (je ~200 ms Pulsverlaengerung @ 28 MHz)
+reg diag_cmd0_seen_85 = 1'b0;
+always @(posedge clk_85m) begin
+    if (!pll_lock)
+        diag_cmd0_seen_85 <= 1'b0;
+    else if (mcu_sys_strobe && mcu_start_fast && (mcu_data_out_fast == 8'h00))
+        diag_cmd0_seen_85 <= 1'b1;
+end
+(* syn_preserve = 1 *) reg diag_cmd0_seen_s1 = 1'b0;
+reg diag_cmd0_seen_28 = 1'b0;
 reg [22:0] led_hid_cnt = 23'd0;
 reg [22:0] led_spi_cnt = 23'd0;
 reg [22:0] led_osd_cnt = 23'd0;
 always @(posedge clk_28m) begin
+    diag_cmd0_seen_s1 <= diag_cmd0_seen_85;
+    diag_cmd0_seen_28 <= diag_cmd0_seen_s1;
     if (mcu_hid_strobe)                         led_hid_cnt <= 23'd5_600_000;
     else if (led_hid_cnt != 23'd0)              led_hid_cnt <= led_hid_cnt - 23'd1;
 
@@ -1896,7 +1907,7 @@ wire diag_green_pwm = (diag_slot_cnt[15:14] == 2'b00);
 
 wire diag_blue_on  = (led_hid_cnt != 23'd0); // Blau: Tastatur/Maus HID vom BL616
 wire diag_red_on   = (led_spi_cnt != 23'd0); // Rot:  SPI CS / SYS-Verkehr vom BL616
-wire diag_green_on = (led_osd_cnt != 23'd0) && diag_green_pwm; // Gruen: OSD / SD vom BL616
+wire diag_green_on = ((led_osd_cnt != 23'd0) || diag_cmd0_seen_28) && diag_green_pwm; // Gruen: OSD/SD oder CMD0 gesehen
 
 // Tang Console 138K LED-Polaritaet (hardware-verifiziert):
 // leds[0] (G11/Blau) & leds[1] (U12/Rot): Active-HIGH (1 = AN, 0 = AUS)
