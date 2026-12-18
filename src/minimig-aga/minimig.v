@@ -666,6 +666,10 @@ assign spr_mem_read         = 1'b0;
 
 `else
 
+reg spr_hblank_d;
+always @(posedge clk) spr_hblank_d <= hblank;
+wire spr_line_swap = hblank && !spr_hblank_d;
+
 (* syn_noprune = 1 *) sprite_engine SPRITE_ENGINE (
 	.clk_render      (clk_spr_render),
 	.clk_sys         (clk),
@@ -681,7 +685,7 @@ assign spr_mem_read         = 1'b0;
 
 	// Video Timing Inputs
 	.vblank_pulse    (sof),
-	.line_swap_pulse (sol),
+	.line_swap_pulse (spr_line_swap),
 	.scanline_y      ({1'b0, vpos}),
 	.vid_x           (11'd0),
 	.vid_read_en     (~hblank),

@@ -86,13 +86,19 @@ module sprite_engine_scaler (
     wire can_consume = (skid_count > 4'd0) && (src_px_cnt < orig_w_px) && step_en;
     reg  skid_pop;
 
+    wire fast_skip_off_r = !cur_dst_x[16] && (cur_dst_x[15:4] >= 12'd92); // >= 1472 (past 1460 right edge)
+    wire fast_skip_4x = !h_flip && (x_scale == 12'd16) && (q6_accum[5:0] == 6'd0) &&
+                        ((cur_dst_x <= -17'sd4) || fast_skip_off_r || !cur_opaque);
+    wire fast_skip_2x = !h_flip && (x_scale == 12'd32) && (q6_accum[5:0] == 6'd0) &&
+                        ((cur_dst_x <= -17'sd2) || fast_skip_off_r || !cur_opaque);
+
     always @(*) begin
         skid_pop = 1'b0;
         if (can_consume) begin
             if (x_scale == 12'd64)
                 skid_pop = 1'b1;
             else if (x_scale < 12'd64)
-                skid_pop = (q6_accum[20:6] != next_q6[20:6]);
+                skid_pop = fast_skip_4x || fast_skip_2x || (q6_accum[20:6] != next_q6[20:6]);
             else
                 skid_pop = 1'b1;
         end
@@ -169,8 +175,8 @@ module sprite_engine_scaler (
                 // Hold dst_valid and outputs while RMW blender finishes
             end else if (can_consume) begin
                 if (x_scale == 12'd64) begin
-                    // 1:1 Scale Pass-through
-                    dst_valid   <= dst_in_bounds;
+                    // 1:1 Scale Pass-through (skip RMW for transparent pixels)
+                    dst_valid   <= dst_in_bounds && cur_opaque;
                     dst_x       <= cur_dst_x[10:0];
                     dst_r       <= cur_r;
                     dst_g       <= cur_g;
@@ -182,18 +188,28 @@ module sprite_engine_scaler (
                     src_px_cnt  <= src_px_cnt + 15'd1;
                 end else if (x_scale < 12'd64) begin
                     // Upscaling / Stretch (nearest-neighbor; SMOOTH_X removed for timing/area)
-                    dst_valid   <= dst_in_bounds;
-                    dst_x       <= cur_dst_x[10:0];
-                    dst_r       <= cur_r;
-                    dst_g       <= cur_g;
-                    dst_b       <= cur_b;
-                    dst_alpha   <= cur_alpha;
-                    dst_opaque  <= cur_opaque;
-
-                    cur_dst_x <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
-                    q6_accum  <= next_q6;
-                    if (q6_accum[20:6] != next_q6[20:6]) begin
+                    if (fast_skip_4x) begin
+                        dst_valid  <= 1'b0;
+                        cur_dst_x  <= cur_dst_x + 17'sd4;
                         src_px_cnt <= src_px_cnt + 15'd1;
+                    end else if (fast_skip_2x) begin
+                        dst_valid  <= 1'b0;
+                        cur_dst_x  <= cur_dst_x + 17'sd2;
+                        src_px_cnt <= src_px_cnt + 15'd1;
+                    end else begin
+                        dst_valid   <= dst_in_bounds && cur_opaque;
+                        dst_x       <= cur_dst_x[10:0];
+                        dst_r       <= cur_r;
+                        dst_g       <= cur_g;
+                        dst_b       <= cur_b;
+                        dst_alpha   <= cur_alpha;
+                        dst_opaque  <= cur_opaque;
+
+                        cur_dst_x <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
+                        q6_accum  <= next_q6;
+                        if (q6_accum[20:6] != next_q6[20:6]) begin
+                            src_px_cnt <= src_px_cnt + 15'd1;
+                        end
                     end
                 end else begin
                     // Downscaling / Shrink (x_scale > 64)

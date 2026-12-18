@@ -230,10 +230,11 @@ module sprite_engine (
     wire        stream_ack;
     wire        line_done;
 
-    reg         rmw_s1_valid, rmw_s2_valid, rmw_s3_valid;
+    (* syn_maxfan = 8 *) reg rmw_s1_valid, rmw_s2_valid;
+    reg         rmw_s3_valid;
     reg         blend_reg_we;
     wire        rmw_busy      = rmw_s1_valid || rmw_s2_valid || rmw_s3_valid || blend_reg_we;
-    wire        pipeline_idle = (fifo_count == 3'd0) && !s0_valid && !dec_in_valid && !dec_out_valid && !scale_busy && !rmw_busy;
+    wire        pipeline_idle = (fifo_count == 3'd0) && !s0_valid && !dec_in_valid && !dec_out_valid && !scale_busy;
     reg         pipeline_idle_r;
     always @(posedge clk_render or negedge rst_n) begin
         if (!rst_n)              pipeline_idle_r <= 1'b1;
@@ -790,9 +791,12 @@ module sprite_engine (
     // Stage 2: DSP 9x9 Multiply + Add
     // Stage 3: Finalize blend mux + clamp
     // Stage 4: Direct BRAM Port A Write (blend_reg_*)
-    wire is_blend = (spr_blend_mode != 2'b00);
+    // Always run through the 4-stage 1-px/clk RMW pipeline so 8-bit Z-priority
+    // (spr_prio >= old_prio) is enforced uniformly for all blend modes (00..11).
+    wire is_blend = 1'b1;
 
-    reg [10:0] rmw_s1_x, rmw_s2_x, rmw_s3_x, blend_reg_x;
+    (* syn_maxfan = 8 *) reg [10:0] rmw_s1_x, rmw_s2_x;
+    reg [10:0] rmw_s3_x, blend_reg_x;
     reg [7:0]  rmw_s1_r, rmw_s1_g, rmw_s1_b, rmw_s1_alpha, rmw_s1_prio;
     reg [1:0]  rmw_s1_blend;
     reg [7:0]  rmw_s2_r, rmw_s2_g, rmw_s2_b, rmw_s2_alpha, rmw_s2_prio;
@@ -802,6 +806,7 @@ module sprite_engine (
 
     reg [23:0] old_rgb_r, rmw_s3_old_rgb;
     reg [7:0]  old_prio_r, rmw_s3_old_prio;
+    (* syn_maxfan = 8 *) reg old_prio_nz_r;
     reg signed [16:0] blend_prod_r_r, blend_prod_g_r, blend_prod_b_r;
     reg [8:0]  blend_add_r_r, blend_add_g_r, blend_add_b_r;
     reg [7:0]  blend_reg_prio;
@@ -817,9 +822,9 @@ module sprite_engine (
     wire [7:0] s2_old_g_w = old_rgb_r[15:8];
     wire [7:0] s2_old_b_w = old_rgb_r[7:0];
 
-    wire [7:0] s2_blend_sub_r_w = (old_prio_r == 8'h00) ? 8'h00 : s2_old_r_w;
-    wire [7:0] s2_blend_sub_g_w = (old_prio_r == 8'h00) ? 8'h00 : s2_old_g_w;
-    wire [7:0] s2_blend_sub_b_w = (old_prio_r == 8'h00) ? 8'h00 : s2_old_b_w;
+    wire [7:0] s2_blend_sub_r_w = old_prio_nz_r ? s2_old_r_w : 8'h00;
+    wire [7:0] s2_blend_sub_g_w = old_prio_nz_r ? s2_old_g_w : 8'h00;
+    wire [7:0] s2_blend_sub_b_w = old_prio_nz_r ? s2_old_b_w : 8'h00;
 
     wire signed [8:0] diff_r_w = $signed({1'b0, rmw_s2_r}) - $signed({1'b0, s2_blend_sub_r_w});
     wire signed [8:0] diff_g_w = $signed({1'b0, rmw_s2_g}) - $signed({1'b0, s2_blend_sub_g_w});
@@ -851,7 +856,14 @@ module sprite_engine (
     reg [7:0]  blend_comb_r, blend_comb_g, blend_comb_b;
 
     always @(*) begin
-        case (rmw_s3_blend)
+        if ((rmw_s3_old_prio != 8'h00) && (rmw_s3_prio < rmw_s3_old_prio)) begin
+            // Lower-priority sprite pixel: keep existing higher-priority pixel untouched
+            blend_comb_we   = 1'b0;
+            blend_comb_prio = rmw_s3_old_prio;
+            blend_comb_r    = s3_old_r_w;
+            blend_comb_g    = s3_old_g_w;
+            blend_comb_b    = s3_old_b_w;
+        end else case (rmw_s3_blend)
             2'b00: begin
                 blend_comb_we   = 1'b1;
                 blend_comb_prio = rmw_s3_prio;
@@ -938,6 +950,7 @@ module sprite_engine (
             rmw_s3_blend     <= 2'd0;
             old_rgb_r        <= 24'h000000;
             old_prio_r       <= 8'h00;
+            old_prio_nz_r    <= 1'b0;
             rmw_s3_old_rgb   <= 24'h000000;
             rmw_s3_old_prio  <= 8'h00;
             blend_prod_r_r   <= 17'sd0;
@@ -967,6 +980,7 @@ module sprite_engine (
             if (rmw_s1_valid) begin
                 old_rgb_r    <= eff_old_rgb;
                 old_prio_r   <= eff_old_prio;
+                old_prio_nz_r <= (eff_old_prio != 8'h00);
                 rmw_s2_x     <= rmw_s1_x;
                 rmw_s2_r     <= rmw_s1_r;
                 rmw_s2_g     <= rmw_s1_g;

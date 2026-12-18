@@ -284,8 +284,10 @@ wire [7:0] sys_data_out;
 wire [7:0] hid_data_out;  
 wire [7:0] osd_data_out = 8'h55;  // OSD actually has no data output
 wire [7:0] sdc_data_out;
+wire [1:0] sdc_preview;
    
-mcu_spi_sync mcu (
+mcu_spi_sync #(.SDC_LOOKAHEAD(1)) mcu (
+     .sdc_preview(sdc_preview),
 	 .clk(clk_28m),
 	 .clk_fast(clk_85m),
 	 .reset(!pll_lock),
@@ -377,6 +379,7 @@ sd_card #(
     .data_start(mcu_start),
     .data_in(mcu_data_out),
     .data_out(sdc_data_out),
+    .spi_preview(sdc_preview),
 
     // output file/image information. Image size is e.g. used by fdc to 
     // translate between sector/track/side and lba sector
@@ -1902,12 +1905,12 @@ always @(posedge clk_28m) begin
     else if (led_osd_cnt != 23'd0)              led_osd_cnt <= led_osd_cnt - 23'd1;
 end
 
-// Gruen (V13 hat keinen Vorwiderstand) auf 25% PWM dimmen, damit es nicht ueberstrahlt
-wire diag_green_pwm = (diag_slot_cnt[15:14] == 2'b00);
+// Gruen (V13 hat keinen Vorwiderstand) auf ~3% PWM dimmen, damit Rot/Blau nicht ueberstrahlt werden
+wire diag_green_pwm = (diag_slot_cnt[15:11] == 5'd0);
 
 wire diag_blue_on  = (led_hid_cnt != 23'd0); // Blau: Tastatur/Maus HID vom BL616
 wire diag_red_on   = (led_spi_cnt != 23'd0); // Rot:  SPI CS / SYS-Verkehr vom BL616
-wire diag_green_on = ((led_osd_cnt != 23'd0) || diag_cmd0_seen_28) && diag_green_pwm; // Gruen: OSD/SD oder CMD0 gesehen
+wire diag_green_on = (led_osd_cnt != 23'd0) && diag_green_pwm; // Gruen: OSD/SD-Verkehr vom BL616
 
 // Tang Console 138K LED-Polaritaet (hardware-verifiziert):
 // leds[0] (G11/Blau) & leds[1] (U12/Rot): Active-HIGH (1 = AN, 0 = AUS)

@@ -13,6 +13,7 @@ set_multicycle_path -from [get_clocks {clk28}] -to [get_clocks {clk85}]  -hold -
 # spi_target/spi_in_data/req_start -> posedge clk28 consumers are guaranteed >= 21 ns (3 clk_hdmi cycles)
 # stable before strobe_28 fires on negedge->posedge clk28; bound directly with set_max_delay 14.0 (0 ns hold unchanged).
 set_false_path -from [get_regs {mcu/req_85*}] -to [get_regs {mcu/req_28_s1*}]
+set_false_path -from [get_regs {sd_card/spi_preview*}] -to [get_regs {mcu/preview_meta*}]
 set_false_path -from [get_regs {diag_cmd0_seen_85*}] -to [get_regs {diag_cmd0_seen_s1*}]
 set_max_delay 14.0 -from [get_regs {mcu/spi_target_* mcu/spi_in_data_* mcu/req_start*}] -to [get_clocks {clk28}]
 # int_ack_tgl_85 -> int_ack_s1 only (first stage of 2-FF toggle synchronizer)
@@ -32,8 +33,8 @@ set_output_delay -clock clk85 -min -1.0 [get_ports {IO_sdram_dq[*] O_sdram_addr[
 # BL616 SPI signals: mcu_spi_sync + sysctrl run on clk85 (85.59 MHz) with registered spi_dout_reg
 # Bound inputs <= 5.5 ns and registered MISO <= 16.0 ns to U13 pad.
 set_max_delay 4.5  -from [get_ports {spi_sclk spi_dat spi_csn}] -to [get_clocks {clk85}]
-set_max_delay 13.8 -from [get_clocks {clk85}] -to [get_ports {spi_dir}]
-set_max_delay 13.8 -from [get_clocks {clk28}] -to [get_ports {spi_dir}]
+set_max_delay 12.4 -from [get_clocks {clk85}] -to [get_ports {spi_dir}]
+set_max_delay 12.4 -from [get_clocks {clk28}] -to [get_ports {spi_dir}]
 
 # Debug LED counters run on clk28; do not constrain async sclk_s -> led_spi_cnt
 set_false_path -to [get_regs {led_spi_cnt*}]

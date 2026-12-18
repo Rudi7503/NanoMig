@@ -35,6 +35,8 @@ module sprite_linebuf_dpram #(
     end
 `endif
 
+    // Gowin Arora V DPB requires WRITE_MODE != 2'b10 (keep else for q_a/q_b);
+    // Quartus Cyclone V M10K copy in mister/rtl/sprite_engine/ omits else.
     always @(posedge clk_a) begin
         if (we_a)
             mem[addr_a] <= data_a;

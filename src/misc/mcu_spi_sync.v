@@ -11,7 +11,9 @@
     MOSI & MISO sampled on falling edge.
 */
 
-module mcu_spi_sync (
+module mcu_spi_sync #(
+  parameter SDC_LOOKAHEAD = 0
+) (
   input        clk,          // local core clock (28.53 MHz, phase-locked 1:3 to clk_fast)
   input        clk_fast,     // fast global clock (85.59 MHz) for SPI oversampling & sysctrl
   input        reset,
@@ -37,22 +39,33 @@ module mcu_spi_sync (
   input  [7:0] mcu_hid_din,
   input  [7:0] mcu_osd_din,
   input  [7:0] mcu_sdc_din,
-  output [7:0] mcu_dout
+  output [7:0] mcu_dout,
+  input  [1:0] sdc_preview   // {valid, next MISO bit 7}, registered on clk
 );
 
-// 2-FF synchronizers in clk_fast domain (142.86 MHz)
-(* syn_maxfan = 4 *) reg [2:0] ss_s   = 3'b111;
-(* syn_maxfan = 4 *) reg [2:0] sclk_s = 3'b000;
-reg [1:0] din_s  = 2'b00;
+// Strictly non-duplicated 2-FF synchronizers in clk_fast domain (85.59 MHz).
+// NEVER put syn_maxfan on async synchronizers: duplicating stage-0 or stage-1
+// FFs causes metastable divergence between spi_cnt, spi_sr_in, and byte_done!
+(* syn_preserve = 1 *) reg ss_n_s0 = 1'b0; // active-low CSN (INIT=0 prevents Gowin DFFSE/DFFCE duplication)
+(* syn_preserve = 1 *) reg ss_n_s1 = 1'b0;
+(* syn_preserve = 1 *) reg sclk_s0 = 1'b0;
+(* syn_preserve = 1 *) reg sclk_s1 = 1'b0;
+(* syn_preserve = 1 *) reg sclk_s2 = 1'b0;
+(* syn_preserve = 1 *) reg din_s0  = 1'b0;
+(* syn_preserve = 1 *) reg din_s1  = 1'b0;
 
 always @(posedge clk_fast) begin
-    ss_s   <= { ss_s[1:0],   spi_io_ss  };
-    sclk_s <= { sclk_s[1:0], spi_io_clk };
-    din_s  <= { din_s[0],    spi_io_din };
+    ss_n_s0 <= !spi_io_ss;
+    ss_n_s1 <= ss_n_s0;
+    sclk_s0 <= spi_io_clk;
+    sclk_s1 <= sclk_s0;
+    sclk_s2 <= sclk_s1;
+    din_s0  <= spi_io_din;
+    din_s1  <= din_s0;
 end
 
-wire ss_high   = ss_s[1];
-wire sclk_fall = (sclk_s[2:1] == 2'b10);
+wire ss_high   = !ss_n_s1;
+wire sclk_fall = sclk_s2 && !sclk_s1;
 
 // bit counter and MOSI shift register in clk_fast domain
 reg [2:0] spi_cnt       = 3'd0;
@@ -84,17 +97,17 @@ always @(posedge clk_fast) begin
     end else if (sclk_fall) begin
         spi_cnt     <= spi_cnt + 3'd1;
         spi_cnt_is7 <= (spi_cnt == 3'd6);
-        spi_sr_in   <= { spi_sr_in[5:0], din_s[1] };
+        spi_sr_in   <= { spi_sr_in[5:0], din_s1 };
 
         if (spi_cnt_is7) begin
             if (!spi_in_nz) begin
-                spi_target     <= { spi_sr_in, din_s[1] };
-                spi_target_is0 <= ({ spi_sr_in, din_s[1] } == 8'd0);
-                spi_target_is1 <= ({ spi_sr_in, din_s[1] } == 8'd1);
-                spi_target_is2 <= ({ spi_sr_in, din_s[1] } == 8'd2);
-                spi_target_is3 <= ({ spi_sr_in, din_s[1] } == 8'd3);
+                spi_target     <= { spi_sr_in, din_s1 };
+                spi_target_is0 <= ({ spi_sr_in, din_s1 } == 8'd0);
+                spi_target_is1 <= ({ spi_sr_in, din_s1 } == 8'd1);
+                spi_target_is2 <= ({ spi_sr_in, din_s1 } == 8'd2);
+                spi_target_is3 <= ({ spi_sr_in, din_s1 } == 8'd3);
             end else begin
-                spi_in_data <= { spi_sr_in, din_s[1] };
+                spi_in_data <= { spi_sr_in, din_s1 };
                 req_start   <= (spi_in_cnt == 4'd1);
                 req_85      <= ~req_85;
             end
@@ -110,7 +123,7 @@ end
 // on the very same edge that spi_cnt wraps 7->0 (saves 2 full clk_fast cycles = 23.4 ns!).
 assign mcu_sys_strobe = byte_done && spi_in_nz && spi_target_is0;
 assign mcu_start_fast = (spi_in_cnt == 4'd1);
-assign mcu_dout_fast  = { spi_sr_in, din_s[1] };
+assign mcu_dout_fast  = { spi_sr_in, din_s1 };
 
 // Race-free 2-FF toggle synchronizer from clk_fast (85.59 MHz) to clk (28.53 MHz) for hid/osd/sd_card:
 (* syn_preserve = 1 *) reg req_28_s1 = 1'b0;
@@ -130,10 +143,29 @@ assign mcu_osd_strobe = strobe_28 && (spi_target == 8'd2);
 assign mcu_sdc_strobe = strobe_28 && (spi_target == 8'd3);
 
 wire [2:0] bit_idx = ~spi_cnt;
+// One-byte lookahead for predictable SD reply MSBs (Toby a2bf29b):
+// 2-FF synchronize sdc_preview into clk_fast and freeze at byte_done.
+(* syn_preserve = 1 *) reg [1:0] preview_meta = 2'b00;
+(* syn_preserve = 1 *) reg [1:0] preview_sync = 2'b00;
+reg [1:0] preview_hold = 2'b00;
+always @(posedge clk_fast) begin
+    preview_meta <= SDC_LOOKAHEAD ? sdc_preview : 2'b00;
+    preview_sync <= preview_meta;
+    if (ss_high)
+        preview_hold <= 2'b00;
+    else if (byte_done)
+        preview_hold <= (spi_target_is3 && spi_in_nz && !mcu_start_fast)
+                      ? preview_sync : 2'b00;
+end
+wire [7:0] sdc_reply = {preview_hold[1] ? preview_hold[0] : mcu_sdc_din[7],
+                        mcu_sdc_din[6:0]};
+
+// Parallel 8:1 bit muxes per target so spi_target_is0..3 and ss_high sit in the final 2 LUT levels
+// (~2 ns faster on clk85 -> spi_dir than 4:1 byte mux -> 8:1 bit mux).
 wire bit_sys = mcu_sys_din[bit_idx];
 wire bit_hid = mcu_hid_din[bit_idx];
 wire bit_osd = mcu_osd_din[bit_idx];
-wire bit_sdc = mcu_sdc_din[bit_idx];
+wire bit_sdc = sdc_reply[bit_idx];
 
 // Strictly combinational MISO (Rule 19/20): do NOT register on posedge or negedge clk_fast
 // (clk28 targets osd/sd_card update mcu_*_din after byte_done, and negedge adds +5.842 ns).
@@ -142,7 +174,8 @@ assign spi_io_dout = !ss_high && (
     (spi_target_is0 && bit_sys) ||
     (spi_target_is1 && bit_hid) ||
     (spi_target_is2 && bit_osd) ||
-    (spi_target_is3 && bit_sdc));
+    (spi_target_is3 && bit_sdc)
+);
 
 reg pmod_io_dout_r = 1'b0;
 always @(posedge clk_fast)
