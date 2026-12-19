@@ -68,6 +68,7 @@ module sd_card # (
     input			  data_start,
     input [7:0]		  data_in,
     output reg [7:0]  data_out,
+    output reg [1:0]  spi_preview,
 
     output reg		  irq,
     input			  iack,
@@ -354,6 +355,29 @@ reg reset_D;
 `endif   
 
 reg [15:0] fifo_available;
+
+`ifndef NO_COMPANION
+// One-byte lookahead for the 138K SPI bridge (Toby a2bf29b).
+always @(posedge clk) begin
+    spi_preview <= 2'b00;
+    if (rstn) case (command)
+        8'd1: case (byte_cnt)
+            1: spi_preview <= {1'b1, rsector[31]};
+            2: spi_preview <= {1'b1, rsector[23]};
+            3: spi_preview <= {1'b1, rsector[15]};
+            4: spi_preview <= {1'b1, rsector[7]};
+            5: spi_preview <= {1'b1, ~rsector[7]};
+            6: spi_preview <= 2'b10;
+            default: spi_preview <= 2'b00;
+        endcase
+        8'd2: spi_preview <= {1'b1, byte_cnt <= 4'd3};
+        8'd3: spi_preview <= {1'b1, (byte_cnt <= 4'd3) ||
+                              (mcu_request == MCU_TRANSFERRING && doutb[7])};
+        8'd5: spi_preview <= 2'b10;
+        default: spi_preview <= 2'b00;
+    endcase
+end
+`endif
 
 // register the rising edge of rstart and clear it once
 // it has been reported to the MCU
