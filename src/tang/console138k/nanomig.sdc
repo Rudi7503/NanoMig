@@ -9,9 +9,14 @@ create_clock -name clk_audio -period 500 -waveform {0 3} [get_nets {clk_audio}] 
 create_generated_clock -name clk28 -source [get_pins {pll_hdmi/u_pll/PLL_inst/CLKOUT0}] -master_clock clk_hdmi -divide_by 5 [get_pins {clk_div_5/clkdiv_inst/CLKOUT}]
 set_multicycle_path -from [get_clocks {clk28}] -to [get_clocks {clk85}]  -setup -start 2
 set_multicycle_path -from [get_clocks {clk28}] -to [get_clocks {clk85}]  -hold -start 2
-# mcu_spi_sync: req_85 -> req_28/strobe_28 (negedge clk28) is left UNEXEMPTED and checked synchronously (3.5 ns)!
+# Only first-stage synchronizers are exempted for the SPI toggles.
 # spi_target/spi_in_data/req_start -> posedge clk28 consumers are guaranteed >= 21 ns (3 clk_hdmi cycles)
 # stable before strobe_28 fires on negedge->posedge clk28; bound directly with set_max_delay 14.0 (0 ns hold unchanged).
+# Live SD reply: exempt only the first stage of each toggle synchronizer.
+# Keep the bundled snapshot timed. The fast side waits for both ack stages.
+set_false_path -from [get_regs {mcu/snap_req*}] -to [get_regs {mcu/snap_s1*}]
+set_false_path -from [get_regs {mcu/snap_ack*}] -to [get_regs {mcu/ack_s1*}]
+set_max_delay 18.0 -from [get_regs {mcu/snap_data*}] -to [get_regs {mcu/status_hold*}]
 set_false_path -from [get_regs {mcu/req_85*}] -to [get_regs {mcu/req_28_s1*}]
 set_false_path -from [get_regs {sd_card/spi_preview*}] -to [get_regs {mcu/preview_meta*}]
 set_false_path -from [get_regs {diag_cmd0_seen_85*}] -to [get_regs {diag_cmd0_seen_s1*}]

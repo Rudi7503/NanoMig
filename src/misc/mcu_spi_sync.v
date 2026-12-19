@@ -40,7 +40,8 @@ module mcu_spi_sync #(
   input  [7:0] mcu_osd_din,
   input  [7:0] mcu_sdc_din,
   output [7:0] mcu_dout,
-  input  [1:0] sdc_preview   // {valid, next MISO bit 7}, registered on clk
+  input  [1:0] sdc_preview,  // {valid, next MISO bit 7}, registered on clk
+  input [15:0] sdc_status    // {card status, request flags}, in clk domain
 );
 
 // Strictly non-duplicated 2-FF synchronizers in clk_fast domain (85.59 MHz).
@@ -157,7 +158,51 @@ always @(posedge clk_fast) begin
         preview_hold <= (spi_target_is3 && spi_in_nz && !mcu_start_fast)
                       ? preview_sync : 2'b00;
 end
-wire [7:0] sdc_reply = {preview_hold[1] ? preview_hold[0] : mcu_sdc_din[7],
+// Command response and CMD1 flags can change while a byte is shifted.
+// Request a coherent snapshot halfway through the preceding MOSI byte.
+// Four bit periods at 13.33 MHz give 300 ns for the round trip. Only
+// the toggle crosses through synchronizers. The bundled word is held
+// until the next request and is sampled only after the returned ack.
+wire want_flags = (spi_in_cnt == 4'd2) && (spi_in_data == 8'd1);
+wire want_status = SDC_LOOKAHEAD && spi_target_is3 &&
+                   (mcu_start_fast || want_flags);
+reg snap_req = 0;
+(* syn_preserve = 1 *) reg snap_s1 = 0, snap_s2 = 0;
+reg snap_ack = 0;
+reg [15:0] snap_data = 0;
+always @(posedge clk) begin
+    snap_s1 <= snap_req;
+    snap_s2 <= snap_s1;
+    if (snap_s2 != snap_ack) begin
+        snap_data <= sdc_status;
+        snap_ack <= snap_s2;
+    end
+end
+
+(* syn_preserve = 1 *) reg ack_s1 = 0, ack_s2 = 0;
+reg snap_pending = 0;
+reg [7:0] status_hold = 0;
+reg status_valid = 0;
+always @(posedge clk_fast) begin
+    ack_s1 <= snap_ack;
+    ack_s2 <= ack_s1;
+    // CS aborts discard eligibility, never reset one end of the toggle.
+    if (ss_high) begin
+        snap_pending <= 0;
+        status_valid <= 0;
+    end else if (sclk_fall && spi_cnt == 3'd3 && want_status &&
+                 ack_s2 == snap_req) begin
+        snap_req <= ~snap_req;
+        snap_pending <= 1;
+    end else if (byte_done) begin
+        status_valid <= snap_pending && (ack_s2 == snap_req);
+        if (snap_pending && ack_s2 == snap_req)
+            status_hold <= want_flags ? snap_data[7:0] : snap_data[15:8];
+        snap_pending <= 0;
+    end
+end
+wire [7:0] sdc_reply = status_valid ? status_hold :
+                       {preview_hold[1] ? preview_hold[0] : mcu_sdc_din[7],
                         mcu_sdc_din[6:0]};
 
 // Parallel 8:1 bit muxes per target so spi_target_is0..3 and ss_high sit in the final 2 LUT levels

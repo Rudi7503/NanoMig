@@ -2,6 +2,8 @@
 // From repository root, use iverilog -g2012 -DINFER_DPRAM -s tb_spi_sdc
 // with this file and src/misc/{mcu_spi_sync,sd_card,sd_rw,sdcmd_ctrl}.v.
 // -DBASELINE also runs against the original 4423a503 sources.
+// -DOLD_STATUS uses the 03f2760a ports for the failing control.
+// -DSTATUS_ONLY selects the two live response bytes and following sector.
 module tb_spi_sdc;
     reg clk=0, fast=0, ss=1, sck=0, din=0, rstn=0;
     always #5842 fast=~fast;
@@ -9,6 +11,8 @@ module tb_spi_sdc;
     wire miso, h, o, s, start;
     wire [7:0] data, reply;
     wire [1:0] preview;
+    wire [15:0] status_pair;
+    reg [7:0] rd=0, wr=0;
     reg [31:0] sector;
     reg [7:0] opcode=1;
     integer n=0, errors=0, half_period, phase, gap, failures=0;
@@ -22,6 +26,9 @@ module tb_spi_sdc;
     bridge(
 `ifndef BASELINE
         .sdc_preview(preview),
+`ifndef OLD_STATUS
+        .sdc_status(status_pair),
+`endif
 `endif
         .clk(clk), .clk_fast(fast), .reset(!rstn),
         .spi_io_ss(ss), .spi_io_clk(sck), .spi_io_din(din), .spi_io_dout(miso),
@@ -33,10 +40,13 @@ module tb_spi_sdc;
     sd_card #(.CLK_DIV(3'd0)) card(
 `ifndef BASELINE
         .spi_preview(preview),
+`ifndef OLD_STATUS
+        .spi_status(status_pair),
+`endif
 `endif
         .clk(clk), .rstn(rstn), .data_in(data), .data_strobe(s),
         .data_start(start), .data_out(reply), .rsector(sector),
-        .rstart(8'd0), .wstart(8'd0), .iack(1'b0), .inbyte(8'd0)
+        .rstart(rd), .wstart(wr), .iack(1'b0), .inbyte(8'd0)
     );
 
     always @(posedge clk) if (s || h || o) begin
@@ -65,6 +75,84 @@ module tb_spi_sdc;
         end
     endtask
 
+`ifdef STATUS_ONLY
+    integer bad_card, bad_flags, bad_tail, j;
+    task status_frame;
+        begin
+            @(posedge clk); #(phase*292+1);
+            n=0; frame_errors=0; ss=0;
+            transfer(3); #(gap); transfer(1); #(gap);
+            transfer(0); if(rx!==8'h8c) bad_card=bad_card+1;
+            #(gap); transfer(0); if(rx!==0) bad_flags=bad_flags+1;
+            #(gap); check_byte(8'h80); #(gap); check_byte(8'h7f);
+            #(gap); check_byte(8'h55); #(gap); check_byte(8'haa);
+            #(gap); check_byte(0); #(gap); check_byte(0);
+            #30000; ss=1; #200000;
+            if(n!=9) $fatal(1,"status strobe count");
+            bad_tail=bad_tail+frame_errors;
+        end
+    endtask
+    initial begin
+        #200000; rstn=1; #200000;
+        force card.card_stat=4'd8;
+        force card.card_type=2'd3;
+        force card.direct_enable=0;
+        sector=32'h807f55aa; target=3;
+        for(gap=0;gap<=50000;gap=gap+50000)
+        for(half_period=37500;half_period<=62500;half_period=half_period+12500) begin
+            bad_card=0; bad_flags=0; bad_tail=0;
+            for(phase=0;phase<120;phase=phase+1) status_frame();
+            $display("period=%0d gap=%0d status_bad=%0d flags_bad=%0d tail_bad=%0d",
+                     half_period*2,gap,bad_card,bad_flags,bad_tail);
+            failures=failures+bad_card+bad_flags+bad_tail;
+        end
+        if(failures) $fatal(1,"status byte mismatches: %0d",failures);
+        // Abort a partially shifted command after the snapshot request.
+        half_period=37500; ss=0; transfer(3);
+        repeat(5) begin #37500; sck=1; #37500; sck=0; end
+        #30000; ss=1; #100000;
+        // Change all live fields after the command and after the first
+        // dummy byte. Neither reply may mix bits from different samples.
+        for(j=0;j<3;j=j+1) begin
+            n=0; ss=0; transfer(3);
+            force card.card_stat=4'd8;
+            force card.card_type=2'd3;
+            if(j==2) force card.direct_enable=1;
+            transfer(1);
+            force card.card_stat=4'd1;
+            force card.card_type=2'd1;
+            rd=(j==0)?8'h81:8'h04; wr=(j==0)?8'h02:8'h41;
+            check_byte(8'h8c);
+            rd=0; wr=0;
+            check_byte(j==2 ? 8'h00 : j==0 ? 8'h83 : 8'h45);
+            #30000; ss=1; #200000;
+            if(n!=3 || errors) $fatal(1,"snapshot changed or lost");
+        end
+        // Now change the card and the request mask DURING each reply.
+        // The new card value is required on the next transaction.
+        force card.direct_enable=0;
+        n=0; ss=0; transfer(3); transfer(1);
+        rd=8'h80;
+        fork
+            check_byte(8'h14);
+            begin
+                #150000; force card.card_stat=4'd8; force card.card_type=2'd3;
+            end
+        join
+        fork
+            check_byte(8'h80);
+            begin #150000; rd=8'h01; end
+        join
+        #30000; ss=1; #200000;
+        if(n!=3 || errors) $fatal(1,"torn live byte");
+        n=0; ss=0; transfer(3); transfer(1);
+        check_byte(8'h8c); check_byte(8'h01);
+        #30000; ss=1; #200000;
+        if(n!=3 || errors) $fatal(1,"stale snapshot");
+        $display("PASS: 720 status frames, CS abort and live changes");
+        $finish;
+    end
+`else
     initial begin
         #200000; rstn=1; #200000;
         for(gap=0;gap<=50000;gap=gap+50000)
@@ -116,4 +204,5 @@ module tb_spi_sdc;
         $display("PASS: 2160 CMD1 frames plus target switches");
         $finish;
     end
+`endif
 endmodule

@@ -69,6 +69,7 @@ module sd_card # (
     input [7:0]		  data_in,
     output reg [7:0]  data_out,
     output reg [1:0]  spi_preview,
+    output [15:0]     spi_status,
 
     output reg		  irq,
     input			  iack,
@@ -358,6 +359,9 @@ reg [15:0] fifo_available;
 
 `ifndef NO_COMPANION
 // One-byte lookahead for the 138K SPI bridge (Toby a2bf29b).
+// Live clk-domain values. The bridge snapshots each response separately.
+assign spi_status[15:8] = {card_stat, card_type, 1'b0, mcu_wr_err};
+assign spi_status[7:0]  = direct_enable ? 8'h00 : (rstart | wstart);
 always @(posedge clk) begin
     spi_preview <= 2'b00;
     if (rstn) case (command)
@@ -585,7 +589,7 @@ always @(posedge clk, negedge rstn) begin
 			// $display("sd_card.v: MCU start byte received: %0d", data_in);
 			
 			byte_cnt <= 4'd0;	    
-			data_out <= { card_stat, card_type, 1'b0, mcu_wr_err };
+			data_out <= spi_status[15:8];
 		 end else begin
 			// SDC CMD 1: STATUS
 			if(command == 8'd1) begin
@@ -593,7 +597,7 @@ always @(posedge clk, negedge rstn) begin
 			   // the core wants to write or to read
 
 			   // only forward request if direct_enable has not been enabled by MCU
-			   if(byte_cnt == 4'd0) data_out <= direct_enable?8'h00:(rstart | wstart);
+			   if(byte_cnt == 4'd0) data_out <= spi_status[7:0];
 			   if(byte_cnt == 4'd1) data_out <= rsector[31:24];
 			   if(byte_cnt == 4'd2) data_out <= rsector[23:16];
 			   if(byte_cnt == 4'd3) data_out <= rsector[15: 8];
