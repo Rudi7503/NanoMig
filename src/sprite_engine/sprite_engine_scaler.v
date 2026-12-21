@@ -58,10 +58,12 @@ module sprite_engine_scaler (
     reg [7:0] skid_g     [0:7];
     reg [7:0] skid_b     [0:7];
     reg [7:0] skid_alpha [0:7];
+    reg       skid_alpha_ff[0:7];
     reg       skid_opaque[0:7];
     reg [2:0] skid_wr_ptr;
-    reg [2:0] skid_rd_ptr;
+    (* syn_maxfan = 4 *) reg [2:0] skid_rd_ptr;
     reg [3:0] skid_count;
+    reg       scale_eq_16, scale_eq_32, scale_eq_64, scale_lt_64;
 
     // Q6 accumulator for sub-pixel sampling
     reg [20:0] q6_accum;      // 15-bit integer, 6-bit fraction
@@ -77,8 +79,9 @@ module sprite_engine_scaler (
     wire [7:0] cur_r      = skid_r[skid_rd_ptr];
     wire [7:0] cur_g      = skid_g[skid_rd_ptr];
     wire [7:0] cur_b      = skid_b[skid_rd_ptr];
-    wire [7:0] cur_alpha  = skid_alpha[skid_rd_ptr];
-    wire       cur_opaque = skid_opaque[skid_rd_ptr];
+    wire [7:0] cur_alpha    = skid_alpha[skid_rd_ptr];
+    wire       cur_alpha_ff = skid_alpha_ff[skid_rd_ptr];
+    wire       cur_opaque   = skid_opaque[skid_rd_ptr];
 
     // Box filter math for half shrink (x_scale == 128): (P0 + P1 + 1) >> 1
     wire [8:0] box_r = {1'b0, prev_r} + {1'b0, cur_r} + 9'd1;
@@ -91,25 +94,25 @@ module sprite_engine_scaler (
     reg  skid_pop;
 
     wire fast_skip_off_r = !cur_dst_x[16] && (cur_dst_x[15:4] >= 12'd92); // >= 1472 (past 1460 right edge)
-    wire fast_skip_4x = !h_flip && (x_scale == 12'd16) && (q6_accum[5:0] == 6'd0) &&
+    wire fast_skip_4x = !h_flip && scale_eq_16 && (q6_accum[5:0] == 6'd0) &&
                         ((cur_dst_x <= -17'sd4) || fast_skip_off_r || !cur_opaque);
-    wire fast_skip_2x = !h_flip && (x_scale == 12'd32) && (q6_accum[5:0] == 6'd0) &&
+    wire fast_skip_2x = !h_flip && scale_eq_32 && (q6_accum[5:0] == 6'd0) &&
                         ((cur_dst_x <= -17'sd2) || fast_skip_off_r || !cur_opaque);
 
     reg  pair_4x_hi;
     wire pair_ok_x = pair_en && !h_flip && !cur_dst_x[0] && (q6_accum[5:0] == 6'd0) &&
                      dst_in_bounds && cur_opaque && !fast_skip_off_r &&
-                     (pair_always_opaque || (cur_alpha == 8'hFF));
-    wire quad_4x   = pair_ok_x && !cur_dst_x[1] && (x_scale == 12'd16);
-    wire pair_4x   = pair_ok_x &&  cur_dst_x[1] && (x_scale == 12'd16);
-    wire pair_2x   = pair_ok_x && (x_scale == 12'd32);
+                     (pair_always_opaque || cur_alpha_ff);
+    wire quad_4x   = pair_ok_x && !cur_dst_x[1] && scale_eq_16;
+    wire pair_4x   = pair_ok_x &&  cur_dst_x[1] && scale_eq_16;
+    wire pair_2x   = pair_ok_x && scale_eq_32;
 
     always @(*) begin
         skid_pop = 1'b0;
         if (can_consume) begin
-            if (x_scale == 12'd64)
+            if (scale_eq_64)
                 skid_pop = 1'b1;
-            else if (x_scale < 12'd64)
+            else if (scale_lt_64)
                 skid_pop = fast_skip_4x || fast_skip_2x || quad_4x || pair_2x || (pair_4x && pair_4x_hi) ||
                            (!pair_4x && (q6_accum[20:6] != next_q6[20:6]));
             else
@@ -147,7 +150,15 @@ module sprite_engine_scaler (
             prev_alpha    <= 8'h00;
             prev_opaque   <= 1'b0;
             scaler_active <= 1'b0;
+            scale_eq_16   <= 1'b0;
+            scale_eq_32   <= 1'b0;
+            scale_eq_64   <= 1'b1;
+            scale_lt_64   <= 1'b0;
         end else if (start_line) begin
+            scale_eq_16   <= (x_scale == 12'd16);
+            scale_eq_32   <= (x_scale == 12'd32);
+            scale_eq_64   <= (x_scale == 12'd64);
+            scale_lt_64   <= (x_scale < 12'd64);
             skid_wr_ptr   <= 3'd0;
             skid_rd_ptr   <= 3'd0;
             skid_count    <= 4'd0;
@@ -179,6 +190,7 @@ module sprite_engine_scaler (
                 skid_g[skid_wr_ptr]      <= src_g;
                 skid_b[skid_wr_ptr]      <= src_b;
                 skid_alpha[skid_wr_ptr]  <= src_alpha;
+                skid_alpha_ff[skid_wr_ptr] <= (src_alpha == 8'hFF);
                 skid_opaque[skid_wr_ptr] <= src_opaque;
                 skid_wr_ptr <= skid_wr_ptr + 3'd1;
             end

@@ -99,6 +99,25 @@ module top(
   output		tmds_clk_p,
   output [2:0]	tmds_d_n,
   output [2:0]	tmds_d_p
+`ifdef SPR_USE_DDR3
+  ,
+  // onboard 1GB 32-bit DDR3 (only in nanomig_tc138k_ddr3.gprj)
+  output [14:0] ddr_addr,
+  output [2:0]  ddr_bank,
+  output        ddr_cs,
+  output        ddr_ras,
+  output        ddr_cas,
+  output        ddr_we,
+  output        ddr_ck,
+  output        ddr_ck_n,
+  output        ddr_cke,
+  output        ddr_odt,
+  output        ddr_reset_n,
+  output [3:0]  ddr_dm,
+  inout  [31:0] ddr_dq,
+  inout  [3:0]  ddr_dqs,
+  inout  [3:0]  ddr_dqs_n
+`endif
 );
 
 // pmod 1 is unused
@@ -641,10 +660,23 @@ wire [3:0] floppy_config  = { osd_floppy_drives, osd_floppy_wrprot, osd_floppy_t
 wire [3:0] video_config   = { osd_video_filter, osd_video_scanlines };
 wire [5:0] ide_config     = { 5'b10000, osd_ide_enable };
    
+`ifdef SPR_USE_DDR3
+wire ddr3_ui_clk_out;
+wire ddr3_wr_req;
+wire [29:0] ddr3_wr_byte_addr;
+wire [63:0] ddr3_wr_data;
+wire ddr3_wr_busy;
+wire ddr3_wr_done_pulse;
+`endif
+
 nanomig nanomig
 (
  .clk_sys(clk_28m),
+`ifdef SPR_USE_DDR3
+ .clk_spr_render(ddr3_ui_clk_out),
+`else
  .clk_spr_render(clk_85m),
+`endif
  .reset(cpu_reset),
  .por(!pll_lock),
 
@@ -736,6 +768,14 @@ nanomig nanomig
  .spr_mem_readdata(spr_mem_readdata),
  .spr_mem_readdatavalid(spr_mem_readdatavalid),
  .spr_mem_waitrequest(spr_mem_waitrequest),
+`ifdef SPR_USE_DDR3
+ .spr_ext_wr_cap(1'b1),
+ .spr_ext_wr_busy(ddr3_wr_busy),
+ .spr_ext_wr_done_pulse(ddr3_wr_done_pulse),
+ .spr_ext_wr_req(ddr3_wr_req),
+ .spr_ext_wr_byte_addr(ddr3_wr_byte_addr),
+ .spr_ext_wr_data(ddr3_wr_data),
+`endif
 
  .audio_dma_req(audio_dma_req),
  .audio_dma_addr(audio_dma_addr),
@@ -1088,7 +1128,53 @@ sdram #(
 // `define SPR_BRAM_TEST
 `define USE_SPR_ARB
 
-`ifdef USE_SPR_ARB
+`ifdef SPR_USE_DDR3
+
+reg [255:0] spr_burst_85 = 256'd0;
+assign spr_sd_addr = 23'd0;
+assign spr_sd_cs   = 1'b0;
+
+wire ddr3_init_calib_complete;
+wire ddr3_pll_lock;
+// ddr3_wr_busy / ddr3_wr_done_pulse / ddr3_ui_clk_out declared above nanomig instantiation
+
+ddr3_sprite_subsystem u_ddr3_sub (
+	.clk_50m                  ( clk                      ),
+	.rst_n                    ( reset_n                  ),
+	.clk_render               ( ddr3_ui_clk_out          ),
+	.spr_rst_n                ( pll_lock                 ),
+	.avm_address              ( spr_mem_address          ),
+	.avm_burstcount           ( spr_mem_burstcount       ),
+	.avm_read                 ( spr_mem_read             ),
+	.avm_waitrequest          ( spr_mem_waitrequest      ),
+	.avm_readdata             ( spr_mem_readdata         ),
+	.avm_readdatavalid        ( spr_mem_readdatavalid    ),
+	.wr_req                   ( ddr3_wr_req              ),
+	.wr_byte_addr             ( ddr3_wr_byte_addr        ),
+	.wr_data                  ( ddr3_wr_data             ),
+	.wr_busy                  ( ddr3_wr_busy             ),
+	.wr_done_pulse            ( ddr3_wr_done_pulse       ),
+	.ddr3_init_calib_complete ( ddr3_init_calib_complete ),
+	.ddr3_pll_lock            ( ddr3_pll_lock            ),
+	.ui_clk_out               ( ddr3_ui_clk_out          ),
+	.ddr_addr                 ( ddr_addr                 ),
+	.ddr_bank                 ( ddr_bank                 ),
+	.ddr_cs                   ( ddr_cs                   ),
+	.ddr_ras                  ( ddr_ras                  ),
+	.ddr_cas                  ( ddr_cas                  ),
+	.ddr_we                   ( ddr_we                   ),
+	.ddr_ck                   ( ddr_ck                   ),
+	.ddr_ck_n                 ( ddr_ck_n                 ),
+	.ddr_cke                  ( ddr_cke                  ),
+	.ddr_odt                  ( ddr_odt                  ),
+	.ddr_reset_n              ( ddr_reset_n              ),
+	.ddr_dm                   ( ddr_dm                   ),
+	.ddr_dq                   ( ddr_dq                   ),
+	.ddr_dqs                  ( ddr_dqs                  ),
+	.ddr_dqs_n                ( ddr_dqs_n                )
+);
+
+`elsif USE_SPR_ARB
 
 reg [255:0]  spr_burst_85   = 256'd0;
 wire [255:0] spr_burst_data = spr_burst_85;

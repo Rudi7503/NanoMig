@@ -267,6 +267,7 @@ module sprite_engine_dma (
     (* syn_maxfan = 8 *) reg [4:0]  state;
     reg               pl_started;
     reg signed [15:0] eval_dy;
+    reg [15:0]        eval_src_y;
     reg [7:0]         eval_eff_w;
     reg               eval_vis;
     reg               eval_desc_en;
@@ -672,6 +673,16 @@ module sprite_engine_dma (
                     eval_small_words  <= small_words_calc[7:0];
                     eval_spr_w_px     <= calc_spr_w_px(eval_eff_w, d_fmt[5:0]);
                     pat_addr_hit      <= pat_hit_lo & pat_hit_hi;
+                    case (d_ctrl[5:3])
+                        3'd1:    eval_src_y <= eval_dy >> 1;
+                        3'd2:    eval_src_y <= eval_dy >> 2;
+                        3'd3:    eval_src_y <= eval_dy << 1;
+                        3'd4:    eval_src_y <= eval_dy << 2;
+                        3'd5:    eval_src_y <= eval_dy << 3;
+                        3'd6:    eval_src_y <= eval_dy << 4;
+                        3'd7:    eval_src_y <= eval_dy << 5;
+                        default: eval_src_y <= eval_dy;
+                    endcase
                     scan_rd_p2          <= scan_rd_idx + 10'd2;
                     if (desc_pref_valid)
                         desc_bram_addr <= {scan_rd_next[8:0], 1'b1};
@@ -680,21 +691,10 @@ module sprite_engine_dma (
 
                 S_EVAL_PREP2: begin
                     begin: eval_prep2_blk
-                        reg [15:0] src_y;
                         reg [15:0] pat_hit_vec_w;
-                        case (d_ctrl[5:3])
-                            3'd1:    src_y = eval_dy >> 1;
-                            3'd2:    src_y = eval_dy >> 2;
-                            3'd3:    src_y = eval_dy << 1;
-                            3'd4:    src_y = eval_dy << 2;
-                            3'd5:    src_y = eval_dy << 3;
-                            3'd6:    src_y = eval_dy << 4;
-                            3'd7:    src_y = eval_dy << 5;
-                            default: src_y = eval_dy;
-                        endcase
-                        eval_past_end     <= !eval_dy[15] && (src_y >= d_height);
-                        eval_vis          <= eval_desc_en && !eval_dy[15] && (src_y < d_height);
-                        eval_rel_y        <= d_ctrl[7] ? (d_height - 16'd1 - src_y) : src_y;
+                        eval_past_end     <= !eval_dy[15] && (eval_src_y >= d_height);
+                        eval_vis          <= eval_desc_en && !eval_dy[15] && (eval_src_y < d_height);
+                        eval_rel_y        <= d_ctrl[7] ? (d_height - 16'd1 - eval_src_y) : eval_src_y;
                         pat_hit_vec_w = 16'd0;
                         for (idx_k = 0; idx_k < 16; idx_k = idx_k + 1)
                             pat_hit_vec_w[idx_k] = pat_addr_hit[idx_k] &&

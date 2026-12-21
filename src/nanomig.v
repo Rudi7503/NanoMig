@@ -121,6 +121,14 @@ module nanomig (
    input  [63:0] spr_mem_readdata,
    input         spr_mem_readdatavalid,
    input         spr_mem_waitrequest,
+`ifdef SPR_USE_DDR3
+   input         spr_ext_wr_cap,
+   input         spr_ext_wr_busy,
+   input         spr_ext_wr_done_pulse,
+   output        spr_ext_wr_req,
+   output [29:0] spr_ext_wr_byte_addr,
+   output [63:0] spr_ext_wr_data,
+`endif
 
    // 32-Channel Audio Extension DMA master
    output        audio_dma_req,
@@ -1775,6 +1783,14 @@ minimig minimig
         .spr_mem_readdata     ( spr_mem_readdata     ),
         .spr_mem_readdatavalid( spr_mem_readdatavalid),
         .spr_mem_waitrequest  ( spr_mem_waitrequest  ),
+`ifdef SPR_USE_DDR3
+        .spr_ext_wr_cap       ( spr_ext_wr_cap       ),
+        .spr_ext_wr_busy      ( spr_ext_wr_busy      ),
+        .spr_ext_wr_done_pulse( spr_ext_wr_done_pulse),
+        .spr_ext_wr_req       ( spr_ext_wr_req       ),
+        .spr_ext_wr_byte_addr ( spr_ext_wr_byte_addr ),
+        .spr_ext_wr_data      ( spr_ext_wr_data      ),
+`endif
 
         // 32-Channel Audio Extension DMA master
         .audio_dma_req        ( audio_dma_req        ),

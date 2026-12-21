@@ -58,6 +58,15 @@ module sprite_engine (
     input  wire        avm_waitrequest,
     input  wire [63:0] avm_readdata,
     input  wire        avm_readdatavalid,
+`ifdef SPR_USE_DDR3
+    // Optional Option-B Upload Write Port ($DFF83C addr, $DFF83E 16-bit BE data)
+    input  wire        ext_wr_cap,
+    input  wire        ext_wr_busy,
+    input  wire        ext_wr_done_pulse,
+    output wire        ext_wr_req,
+    output wire [29:0] ext_wr_byte_addr,
+    output wire [63:0] ext_wr_data,
+`endif
 
     // Final Composited Video Output
     output wire [23:0] out_rgb
@@ -81,6 +90,29 @@ module sprite_engine (
     reg        reg_wr_d;
     wire       reg_wr_now   = reg_cs && reg_we;
     wire       reg_wr_pulse = reg_wr_now && !reg_wr_d;
+`ifdef SPR_USE_DDR3
+    reg        reg_rd_d;
+    wire       reg_rd_now   = reg_cs && !reg_we;
+    wire       reg_rd_pulse = reg_rd_now && !reg_rd_d;
+    reg [29:0] ul_addr;
+    reg        ul_phase;
+    reg [63:0] ul_buf;
+    reg [29:0] ul_wr_addr_sys;
+    reg [63:0] ul_wr_data_sys;
+    reg        ul_wr_tgl_sys;
+    reg        ul_busy_sys;
+    reg        ul_done_sys;
+    reg        ul_ack_tgl_render;
+    (* syn_preserve = 1 *) reg ul_wr_s1, ul_wr_s2;
+    reg        ul_wr_s3;
+    (* syn_preserve = 1 *) reg ul_ack_s1, ul_ack_s2;
+    reg        ul_ack_s3;
+    (* syn_preserve = 1 *) reg ul_busy_s1, ul_busy_s2;
+    wire       ul_busy_comb = ul_busy_sys || ul_busy_s2;
+    assign ext_wr_req       = (ul_wr_s2 != ul_wr_s3);
+    assign ext_wr_byte_addr = ul_wr_addr_sys;
+    assign ext_wr_data      = ul_wr_data_sys;
+`endif
 
     // CDC from clk_sys (28.57 MHz) -> clk_render (85.59 MHz) for DMA registers & video strobes
     reg [3:0]  dma_wr_addr_sys;
@@ -106,9 +138,40 @@ module sprite_engine (
             dma_wr_data_sys        <= 16'd0;
             dma_wr_tgl_sys         <= 1'b0;
             scanline_y_latched_sys <= 12'sd0;
+`ifdef SPR_USE_DDR3
+            reg_rd_d               <= 1'b0;
+            ul_addr                <= 30'd0;
+            ul_phase               <= 1'b0;
+            ul_buf                 <= 64'd0;
+            ul_wr_addr_sys         <= 30'd0;
+            ul_wr_data_sys         <= 64'd0;
+            ul_wr_tgl_sys          <= 1'b0;
+            ul_busy_sys            <= 1'b0;
+            ul_done_sys            <= 1'b0;
+            ul_ack_s1              <= 1'b0;
+            ul_ack_s2              <= 1'b0;
+            ul_ack_s3              <= 1'b0;
+            ul_busy_s1             <= 1'b0;
+            ul_busy_s2             <= 1'b0;
+`endif
         end else begin
             reg_wr_d   <= reg_wr_now;
             pal_reg_we <= 1'b0;
+`ifdef SPR_USE_DDR3
+            reg_rd_d   <= reg_rd_now;
+            ul_ack_s1  <= ul_ack_tgl_render;
+            ul_ack_s2  <= ul_ack_s1;
+            ul_ack_s3  <= ul_ack_s2;
+            ul_busy_s1 <= ext_wr_busy;
+            ul_busy_s2 <= ul_busy_s1;
+            if (ul_ack_s2 != ul_ack_s3) begin
+                ul_busy_sys <= 1'b0;
+                ul_done_sys <= 1'b1;
+            end
+            if (reg_rd_pulse && reg_addr == 4'd14) begin
+                ul_phase <= 1'b0;
+            end
+`endif
             if (line_swap_pulse)
                 scanline_y_latched_sys <= scanline_y;
             if (reg_wr_pulse) begin
@@ -126,6 +189,32 @@ module sprite_engine (
                     pal_commit_addr      <= pal_write_addr;
                     pal_reg_we           <= 1'b1;
                     pal_write_addr       <= pal_write_addr + 8'd1;
+`ifdef SPR_USE_DDR3
+                end else if (reg_addr == 4'd14) begin
+                    if (!ul_phase) begin
+                        ul_addr[29:16] <= reg_wdata[13:0];
+                        ul_phase       <= 1'b1;
+                    end else begin
+                        ul_addr[15:0]  <= reg_wdata;
+                        ul_phase       <= 1'b0;
+                        ul_buf         <= 64'd0;
+                    end
+                end else if (reg_addr == 4'd15) begin
+                    case (ul_addr[2:1])
+                        2'd0: ul_buf[63:48] <= reg_wdata;
+                        2'd1: ul_buf[47:32] <= reg_wdata;
+                        2'd2: ul_buf[31:16] <= reg_wdata;
+                        2'd3: begin
+                            ul_buf[15:0]   <= reg_wdata;
+                            ul_wr_addr_sys <= {ul_addr[29:3], 3'b000};
+                            ul_wr_data_sys <= {ul_buf[63:16], reg_wdata};
+                            ul_wr_tgl_sys  <= ~ul_wr_tgl_sys;
+                            ul_busy_sys    <= 1'b1;
+                            ul_done_sys    <= 1'b0;
+                        end
+                    endcase
+                    ul_addr <= ul_addr + 30'd2;
+`endif
                 end
             end
         end
@@ -145,6 +234,12 @@ module sprite_engine (
             sol_s4        <= 1'b0;
             scanline_y_r1 <= 12'sd0;
             scanline_y_r2 <= 12'sd0;
+`ifdef SPR_USE_DDR3
+            ul_wr_s1          <= 1'b0;
+            ul_wr_s2          <= 1'b0;
+            ul_wr_s3          <= 1'b0;
+            ul_ack_tgl_render <= 1'b0;
+`endif
         end else begin
             dma_wr_s1     <= dma_wr_tgl_sys;
             dma_wr_s2     <= dma_wr_s1;
@@ -158,6 +253,13 @@ module sprite_engine (
             sol_s4        <= sol_s3;
             scanline_y_r1 <= scanline_y_latched_sys;
             scanline_y_r2 <= scanline_y_r1;
+`ifdef SPR_USE_DDR3
+            ul_wr_s1      <= ul_wr_tgl_sys;
+            ul_wr_s2      <= ul_wr_s1;
+            ul_wr_s3      <= ul_wr_s2;
+            if (ext_wr_done_pulse)
+                ul_ack_tgl_render <= ~ul_ack_tgl_render;
+`endif
         end
     end
 
@@ -182,11 +284,19 @@ module sprite_engine (
             4'd3: reg_rdata = {8'h00, pal_write_addr};
             4'd4: reg_rdata = {8'h00, pal_qa[23:16]};
             4'd5: reg_rdata = pal_qa[15:0];
+`ifdef SPR_USE_DDR3
+            4'd6: reg_rdata = {dma_reg_rdata[15:5], ul_done_sys, ul_busy_comb, ext_wr_cap, dma_reg_rdata[1:0]};
+`else
             4'd6: reg_rdata = dma_reg_rdata;          // STATUS (line_done, frame_overflow, overrun_cnt)
+`endif
             4'd7: reg_rdata = dma_reg_rdata;          // PERF_SPR (max_spr_per_line latched at VBlank)
             4'd8: reg_rdata = dma_reg_rdata;          // PERF_CYC (max_line_cyc latched at VBlank)
             4'd9, 4'd10, 4'd11, 4'd12: reg_rdata = cap_reg_rdata;
             4'd13: reg_rdata = {15'd0, cap_done};
+`ifdef SPR_USE_DDR3
+            4'd14: reg_rdata = ul_addr[15:0];
+            4'd15: reg_rdata = {13'd0, ul_done_sys, ul_busy_comb, ext_wr_cap};
+`endif
             default: reg_rdata = 16'h0000;
         endcase
     end

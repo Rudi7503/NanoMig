@@ -295,6 +295,14 @@ module minimig
 	input  [63:0] spr_mem_readdata,
 	input         spr_mem_readdatavalid,
 	input         spr_mem_waitrequest,
+`ifdef SPR_USE_DDR3
+	input         spr_ext_wr_cap,
+	input         spr_ext_wr_busy,
+	input         spr_ext_wr_done_pulse,
+	output        spr_ext_wr_req,
+	output [29:0] spr_ext_wr_byte_addr,
+	output [63:0] spr_ext_wr_data,
+`endif
 
 	// 32-Channel Audio Extension DMA master
 	output        audio_dma_req,
@@ -705,6 +713,14 @@ wire spr_line_swap = hblank && !spr_hblank_d;
 	.avm_waitrequest (spr_mem_waitrequest),
 	.avm_readdata    (spr_mem_readdata),
 	.avm_readdatavalid(spr_mem_readdatavalid),
+`ifdef SPR_USE_DDR3
+	.ext_wr_cap      (spr_ext_wr_cap),
+	.ext_wr_busy     (spr_ext_wr_busy),
+	.ext_wr_done_pulse(spr_ext_wr_done_pulse),
+	.ext_wr_req      (spr_ext_wr_req),
+	.ext_wr_byte_addr(spr_ext_wr_byte_addr),
+	.ext_wr_data     (spr_ext_wr_data),
+`endif
 
 	// Final Video Output
 	.out_rgb         ({red, green, blue})
