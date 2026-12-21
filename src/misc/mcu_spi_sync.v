@@ -201,16 +201,17 @@ always @(posedge clk_fast) begin
         snap_pending <= 0;
     end
 end
-wire [7:0] sdc_reply = status_valid ? status_hold :
-                       {preview_hold[1] ? preview_hold[0] : mcu_sdc_din[7],
-                        mcu_sdc_din[6:0]};
-
 // Parallel 8:1 bit muxes per target so spi_target_is0..3 and ss_high sit in the final 2 LUT levels
 // (~2 ns faster on clk85 -> spi_dir than 4:1 byte mux -> 8:1 bit mux).
+// Keep mcu_sdc_din directly on its own 8:1 mux (eliminates pre-LUT sdc_reply_7 on clk28 -> spi_dir).
 wire bit_sys = mcu_sys_din[bit_idx];
 wire bit_hid = mcu_hid_din[bit_idx];
 wire bit_osd = mcu_osd_din[bit_idx];
-wire bit_sdc = sdc_reply[bit_idx];
+wire bit_sdc_live = mcu_sdc_din[bit_idx];
+wire bit_sdc_hold = status_hold[bit_idx];
+wire bit_sdc_prev = (bit_idx == 3'd7) && preview_hold[1];
+wire bit_sdc = status_valid ? bit_sdc_hold :
+               (bit_sdc_prev ? preview_hold[0] : bit_sdc_live);
 
 // Strictly combinational MISO (Rule 19/20): do NOT register on posedge or negedge clk_fast
 // (clk28 targets osd/sd_card update mcu_*_din after byte_done, and negedge adds +5.842 ns).

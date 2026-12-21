@@ -2,18 +2,15 @@
 //
 //  sprite_engine_linebuf.v
 //  NanoMig Sprite Engine Dual Ping-Pong Scanline Buffer
+//  Quad-Bank Split (8 x 512 x 32 = same total bits & BSRAMs as 2 x 2048 x 32)
 //
-//  Stores 2048 pixels x 32-bit ({prio[7:0], r[7:0], g[7:0], b[7:0]})
-//  per bank.
-//
-//  Architecture (Single-Clock 85.59 MHz BRAM + 8-Entry FF Prefetch FIFO):
-//    - Both Port A (Render Write/Blend Read) and Port B (Video Prefetch
-//      & Clear-on-Read) run on clk_render (85.59 MHz).
-//    - Port B prefetches pixels into an 8x32-bit FF FIFO and clears
-//      each read BRAM address to 0 immediately in the next clk_render
-//      cycle (0 us sweep-clear overhead; full 63.5 us render time).
-//    - clk_vid (28.57 MHz) pops pixels from the 8-entry FF FIFO via
-//      a glitch-free Gray-coded pointer CDC.
+//  Supports:
+//    - 1 pixel/cycle arbitrary writes (wr_pair=0, wr_quad=0)
+//    - 2 pixels/cycle aligned even+odd opaque pair writes (wr_pair=1, wr_quad=0)
+//    - 4 pixels/cycle aligned quad opaque writes (wr_quad=1)
+//      for 4x speedup on 4x-scaled sprites (Road, Palms, etc.) with ZERO extra BSRAMs!
+//    - Independent exact 8-bit priority read for all 4 banks
+//    - Port B Clear-on-Read Prefetch FIFO (0 us sweep-clear overhead)
 //
 // ====================================================================
 
@@ -28,14 +25,21 @@ module sprite_engine_linebuf (
     input  wire [10:0] clip_xmax,         // Retained for interface compatibility
 
     // Write from Scaler/Blender
-    input  wire        wr_en,
+    input  wire        wr_en,             // Single write (b0..b3 selected by wr_x[1:0]) or pair/quad b0 write
+    input  wire        wr_pair,           // 1 = aligned 2-pixel write (wr_x[10:1]*2, +1)
+    input  wire        wr_quad,           // 1 = aligned 4-pixel write (wr_x[10:2]*4 + 0..3)
+    input  wire [3:0]  wr_we_mask,        // Per-bank write enables for pair/quad mode
     input  wire [10:0] wr_x,
     input  wire [7:0]  wr_prio,
     input  wire [23:0] wr_rgb,
 
-    // Read-Modify-Write read for Alpha-Blender
+    // Read-Modify-Write read for Alpha-Blender & Priority Check
     input  wire [10:0] rd_render_x,
     output wire [7:0]  eff_old_prio,
+    output wire [7:0]  eff_old_prio_b0,
+    output wire [7:0]  eff_old_prio_b1,
+    output wire [7:0]  eff_old_prio_b2,
+    output wire [7:0]  eff_old_prio_b3,
     output wire [23:0] eff_old_rgb,
 
     // Status
@@ -113,10 +117,9 @@ module sprite_engine_linebuf (
     wire [2:0] rd_ptr_sync_85 = gray2bin3(rd_gray_s2);
 
     // Ping-pong bank selection (entirely in clk_render!)
-    // 0 = render buf 0, display buf 1; 1 = render buf 1, display buf 0
-    reg        buf_sel;
-    reg        init_clearing;
-    reg [10:0] init_col;
+    reg       buf_sel;
+    reg       init_clearing;
+    reg [8:0] init_col;
     assign render_ready = ~init_clearing;
 
     // ----------------------------------------------------------------
@@ -125,82 +128,127 @@ module sprite_engine_linebuf (
     reg [31:0] fifo_mem [0:7];
     reg [2:0]  fifo_wr_ptr_85;
     reg [10:0] prefetch_col;
+    reg [1:0]  prefetch_col_d;
     reg        pb_phase;         // 0 = read BRAM, 1 = latch FIFO + clear BRAM to 0
     reg        prefetch_active;
 
-    wire [2:0] fifo_used = fifo_wr_ptr_85 - rd_ptr_sync_85;
+    wire [2:0] fifo_used   = fifo_wr_ptr_85 - rd_ptr_sync_85;
     wire       pb_clear_we = prefetch_active && (pb_phase == 1'b1);
 
     // ----------------------------------------------------------------
-    // 2-Stage Store-to-Load Write-Forwarding Bypass Logic (clk_render)
+    // Store-to-Load Write-Forwarding Bypass Logic (Quad-Bank Aware)
     // ----------------------------------------------------------------
-    reg        last_wr_valid;
-    reg [10:0] last_wr_x;
+    wire wr_we_b0_now = (wr_quad || wr_pair) ? wr_we_mask[0] : (wr_en && (wr_x[1:0] == 2'd0));
+    wire wr_we_b1_now = (wr_quad || wr_pair) ? wr_we_mask[1] : (wr_en && (wr_x[1:0] == 2'd1));
+    wire wr_we_b2_now = (wr_quad || wr_pair) ? wr_we_mask[2] : (wr_en && (wr_x[1:0] == 2'd2));
+    wire wr_we_b3_now = (wr_quad || wr_pair) ? wr_we_mask[3] : (wr_en && (wr_x[1:0] == 2'd3));
+
+    reg [3:0]  last_wr_valid;
+    reg [8:0]  last_wr_x_hi;
     reg [7:0]  last_wr_prio;
     reg [23:0] last_wr_rgb;
     reg [10:0] rd_render_x_d1;
 
     always @(posedge clk_render or negedge rst_n) begin
         if (!rst_n) begin
-            last_wr_valid  <= 1'b0;
-            last_wr_x      <= 11'd0;
+            last_wr_valid  <= 4'b0000;
+            last_wr_x_hi   <= 9'd0;
             last_wr_prio   <= 8'h00;
             last_wr_rgb    <= 24'h000000;
             rd_render_x_d1 <= 11'd0;
         end else begin
             rd_render_x_d1 <= rd_render_x;
             if (swap_edge_85) begin
-                last_wr_valid <= 1'b0;
-            end else if (wr_en) begin
-                last_wr_valid <= 1'b1;
-                last_wr_x     <= wr_x;
+                last_wr_valid <= 4'b0000;
+            end else if (wr_we_b0_now || wr_we_b1_now || wr_we_b2_now || wr_we_b3_now) begin
+                last_wr_valid <= {wr_we_b3_now, wr_we_b2_now, wr_we_b1_now, wr_we_b0_now};
+                last_wr_x_hi  <= wr_x[10:2];
                 last_wr_prio  <= wr_prio;
                 last_wr_rgb   <= wr_rgb;
             end
         end
     end
 
-    // Raw BRAM outputs (Port B reads active render buffer when !init_clearing)
-    wire [31:0] ram0_render_q, ram0_vid_q;
-    wire [31:0] ram1_render_q, ram1_vid_q;
+    // Raw BRAM outputs (4 banks x 2 ping-pong buffers)
+    wire [31:0] ram0_b0_q, ram0_b1_q, ram0_b2_q, ram0_b3_q;
+    wire [31:0] ram1_b0_q, ram1_b1_q, ram1_b2_q, ram1_b3_q;
+    wire [31:0] ram0_b0_qa, ram0_b1_qa, ram0_b2_qa, ram0_b3_qa;
+    wire [31:0] ram1_b0_qa, ram1_b1_qa, ram1_b2_qa, ram1_b3_qa;
 
-    wire [31:0] ram_render_q = (buf_sel == 1'b0) ? ram0_vid_q : ram1_vid_q;
-    wire [31:0] ram_vid_q    = (buf_sel == 1'b0) ? ram1_vid_q : ram0_vid_q;
+    wire [31:0] ram_r_b0_q = (buf_sel == 1'b0) ? ram0_b0_q : ram1_b0_q;
+    wire [31:0] ram_r_b1_q = (buf_sel == 1'b0) ? ram0_b1_q : ram1_b1_q;
+    wire [31:0] ram_r_b2_q = (buf_sel == 1'b0) ? ram0_b2_q : ram1_b2_q;
+    wire [31:0] ram_r_b3_q = (buf_sel == 1'b0) ? ram0_b3_q : ram1_b3_q;
 
-    wire [7:0]  ram_old_prio = ram_render_q[31:24];
-    wire [23:0] ram_old_rgb  = ram_render_q[23:0];
+    wire [31:0] ram_vid_q = (buf_sel == 1'b0) ? (
+        (prefetch_col_d == 2'd0) ? ram1_b0_q :
+        (prefetch_col_d == 2'd1) ? ram1_b1_q :
+        (prefetch_col_d == 2'd2) ? ram1_b2_q : ram1_b3_q
+    ) : (
+        (prefetch_col_d == 2'd0) ? ram0_b0_q :
+        (prefetch_col_d == 2'd1) ? ram0_b1_q :
+        (prefetch_col_d == 2'd2) ? ram0_b2_q : ram0_b3_q
+    );
 
-    // Bypass mux: active write (Stage 4 -> Stage 1) > previous write > BRAM Port B
-    wire wr_forward_match = wr_en && (rd_render_x_d1 == wr_x);
-    wire forward_match    = last_wr_valid && (rd_render_x_d1 == last_wr_x);
-    assign eff_old_prio = wr_forward_match ? wr_prio : (forward_match ? last_wr_prio : ram_old_prio);
-    assign eff_old_rgb  = wr_forward_match ? wr_rgb  : (forward_match ? last_wr_rgb  : ram_old_rgb);
+    // Bypass mux per bank (active write > previous write > BRAM Port B)
+    wire wr_addr_match = (rd_render_x_d1[10:2] == wr_x[10:2]);
+    wire lw_addr_match = (rd_render_x_d1[10:2] == last_wr_x_hi);
+
+    wire wr_m0 = wr_we_b0_now && wr_addr_match;
+    wire wr_m1 = wr_we_b1_now && wr_addr_match;
+    wire wr_m2 = wr_we_b2_now && wr_addr_match;
+    wire wr_m3 = wr_we_b3_now && wr_addr_match;
+    wire lw_m0 = last_wr_valid[0] && lw_addr_match;
+    wire lw_m1 = last_wr_valid[1] && lw_addr_match;
+    wire lw_m2 = last_wr_valid[2] && lw_addr_match;
+    wire lw_m3 = last_wr_valid[3] && lw_addr_match;
+
+    assign eff_old_prio_b0 = wr_m0 ? wr_prio : (lw_m0 ? last_wr_prio : ram_r_b0_q[31:24]);
+    assign eff_old_prio_b1 = wr_m1 ? wr_prio : (lw_m1 ? last_wr_prio : ram_r_b1_q[31:24]);
+    assign eff_old_prio_b2 = wr_m2 ? wr_prio : (lw_m2 ? last_wr_prio : ram_r_b2_q[31:24]);
+    assign eff_old_prio_b3 = wr_m3 ? wr_prio : (lw_m3 ? last_wr_prio : ram_r_b3_q[31:24]);
+
+    wire [23:0] eff_old_rgb_b0 = wr_m0 ? wr_rgb : (lw_m0 ? last_wr_rgb : ram_r_b0_q[23:0]);
+    wire [23:0] eff_old_rgb_b1 = wr_m1 ? wr_rgb : (lw_m1 ? last_wr_rgb : ram_r_b1_q[23:0]);
+    wire [23:0] eff_old_rgb_b2 = wr_m2 ? wr_rgb : (lw_m2 ? last_wr_rgb : ram_r_b2_q[23:0]);
+    wire [23:0] eff_old_rgb_b3 = wr_m3 ? wr_rgb : (lw_m3 ? last_wr_rgb : ram_r_b3_q[23:0]);
+
+    assign eff_old_prio = (rd_render_x_d1[1:0] == 2'd0) ? eff_old_prio_b0 :
+                          (rd_render_x_d1[1:0] == 2'd1) ? eff_old_prio_b1 :
+                          (rd_render_x_d1[1:0] == 2'd2) ? eff_old_prio_b2 : eff_old_prio_b3;
+
+    assign eff_old_rgb  = (rd_render_x_d1[1:0] == 2'd0) ? eff_old_rgb_b0 :
+                          (rd_render_x_d1[1:0] == 2'd1) ? eff_old_rgb_b1 :
+                          (rd_render_x_d1[1:0] == 2'd2) ? eff_old_rgb_b2 : eff_old_rgb_b3;
 
     always @(posedge clk_render or negedge rst_n) begin
         if (!rst_n) begin
             buf_sel         <= 1'b0;
             init_clearing   <= 1'b1;
-            init_col        <= 11'd0;
+            init_col        <= 9'd0;
             fifo_wr_ptr_85  <= 3'd0;
             prefetch_col    <= 11'd0;
+            prefetch_col_d  <= 2'd0;
             pb_phase        <= 1'b0;
             prefetch_active <= 1'b0;
         end else if (init_clearing) begin
-            if (init_col == 11'd2047) begin
+            if (init_col == 9'd511) begin
                 init_clearing <= 1'b0;
             end else begin
-                init_col <= init_col + 11'd1;
+                init_col <= init_col + 9'd1;
             end
         end else if (swap_edge_85) begin
             buf_sel         <= ~buf_sel;
             fifo_wr_ptr_85  <= 3'd0;
             prefetch_col    <= 11'd0;
+            prefetch_col_d  <= 2'd0;
             pb_phase        <= 1'b0;
             prefetch_active <= 1'b1;
         end else if (prefetch_active) begin
             if (pb_phase == 1'b0) begin
                 if (fifo_used < 3'd6) begin
-                    pb_phase <= 1'b1;
+                    prefetch_col_d <= prefetch_col[1:0];
+                    pb_phase       <= 1'b1;
                 end
             end else begin
                 fifo_mem[fifo_wr_ptr_85] <= ram_vid_q;
@@ -216,57 +264,63 @@ module sprite_engine_linebuf (
     end
 
     // ----------------------------------------------------------------
-    // Dual-Port RAM 0 (2048 x 32, Single-Clock clk_render)
-    // Port A = Write-Only (Render), Port B = Read (Render) or Prefetch/Clear (Display)
+    // Dual-Port RAMs: 8 x (512 x 32) Quad-Bank Ping-Pong
+    // Total bits identical to 2 x (2048 x 32) -> 0 extra BSRAMs!
     // ----------------------------------------------------------------
-    wire        ram0_render_we   = (buf_sel == 1'b0) && wr_en;
-    wire [10:0] ram0_render_addr = wr_x;
-    wire [31:0] ram0_render_d    = {wr_prio, wr_rgb};
-    wire        ram0_vid_we      = init_clearing || ((buf_sel == 1'b1) && pb_clear_we);
-    wire [10:0] ram0_pb_addr     = init_clearing ? init_col : ((buf_sel == 1'b0) ? rd_render_x : prefetch_col);
+    wire [31:0] render_d = {wr_prio, wr_rgb};
 
-    sprite_linebuf_dpram #(
-        .DATA_WIDTH(32),
-        .ADDR_WIDTH(11)
-    ) u_ram0 (
-        .clk_a (clk_render),
-        .we_a  (ram0_render_we),
-        .addr_a(ram0_render_addr),
-        .data_a(ram0_render_d),
-        .q_a   (ram0_render_q),
+    wire       ram0_b0_we_a = (buf_sel == 1'b0) && wr_we_b0_now;
+    wire       ram0_b1_we_a = (buf_sel == 1'b0) && wr_we_b1_now;
+    wire       ram0_b2_we_a = (buf_sel == 1'b0) && wr_we_b2_now;
+    wire       ram0_b3_we_a = (buf_sel == 1'b0) && wr_we_b3_now;
+    wire       ram0_b0_we_b = init_clearing || ((buf_sel == 1'b1) && pb_clear_we && (prefetch_col[1:0] == 2'd0));
+    wire       ram0_b1_we_b = init_clearing || ((buf_sel == 1'b1) && pb_clear_we && (prefetch_col[1:0] == 2'd1));
+    wire       ram0_b2_we_b = init_clearing || ((buf_sel == 1'b1) && pb_clear_we && (prefetch_col[1:0] == 2'd2));
+    wire       ram0_b3_we_b = init_clearing || ((buf_sel == 1'b1) && pb_clear_we && (prefetch_col[1:0] == 2'd3));
+    wire [8:0] ram0_pb_addr = init_clearing ? init_col : ((buf_sel == 1'b0) ? rd_render_x[10:2] : prefetch_col[10:2]);
 
-        .clk_b (clk_render),
-        .we_b  (ram0_vid_we),
-        .addr_b(ram0_pb_addr),
-        .data_b(32'h00000000),
-        .q_b   (ram0_vid_q)
+    wire       ram1_b0_we_a = (buf_sel == 1'b1) && wr_we_b0_now;
+    wire       ram1_b1_we_a = (buf_sel == 1'b1) && wr_we_b1_now;
+    wire       ram1_b2_we_a = (buf_sel == 1'b1) && wr_we_b2_now;
+    wire       ram1_b3_we_a = (buf_sel == 1'b1) && wr_we_b3_now;
+    wire       ram1_b0_we_b = init_clearing || ((buf_sel == 1'b0) && pb_clear_we && (prefetch_col[1:0] == 2'd0));
+    wire       ram1_b1_we_b = init_clearing || ((buf_sel == 1'b0) && pb_clear_we && (prefetch_col[1:0] == 2'd1));
+    wire       ram1_b2_we_b = init_clearing || ((buf_sel == 1'b0) && pb_clear_we && (prefetch_col[1:0] == 2'd2));
+    wire       ram1_b3_we_b = init_clearing || ((buf_sel == 1'b0) && pb_clear_we && (prefetch_col[1:0] == 2'd3));
+    wire [8:0] ram1_pb_addr = init_clearing ? init_col : ((buf_sel == 1'b1) ? rd_render_x[10:2] : prefetch_col[10:2]);
+
+    sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram0_b0 (
+        .clk_a(clk_render), .we_a(ram0_b0_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram0_b0_qa),
+        .clk_b(clk_render), .we_b(ram0_b0_we_b), .addr_b(ram0_pb_addr), .data_b(32'h00000000), .q_b(ram0_b0_q)
+    );
+    sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram0_b1 (
+        .clk_a(clk_render), .we_a(ram0_b1_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram0_b1_qa),
+        .clk_b(clk_render), .we_b(ram0_b1_we_b), .addr_b(ram0_pb_addr), .data_b(32'h00000000), .q_b(ram0_b1_q)
+    );
+    sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram0_b2 (
+        .clk_a(clk_render), .we_a(ram0_b2_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram0_b2_qa),
+        .clk_b(clk_render), .we_b(ram0_b2_we_b), .addr_b(ram0_pb_addr), .data_b(32'h00000000), .q_b(ram0_b2_q)
+    );
+    sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram0_b3 (
+        .clk_a(clk_render), .we_a(ram0_b3_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram0_b3_qa),
+        .clk_b(clk_render), .we_b(ram0_b3_we_b), .addr_b(ram0_pb_addr), .data_b(32'h00000000), .q_b(ram0_b3_q)
     );
 
-    // ----------------------------------------------------------------
-    // Dual-Port RAM 1 (2048 x 32, Single-Clock clk_render)
-    // Port A = Write-Only (Render), Port B = Read (Render) or Prefetch/Clear (Display)
-    // ----------------------------------------------------------------
-    wire        ram1_render_we   = (buf_sel == 1'b1) && wr_en;
-    wire [10:0] ram1_render_addr = wr_x;
-    wire [31:0] ram1_render_d    = {wr_prio, wr_rgb};
-    wire        ram1_vid_we      = init_clearing || ((buf_sel == 1'b0) && pb_clear_we);
-    wire [10:0] ram1_pb_addr     = init_clearing ? init_col : ((buf_sel == 1'b1) ? rd_render_x : prefetch_col);
-
-    sprite_linebuf_dpram #(
-        .DATA_WIDTH(32),
-        .ADDR_WIDTH(11)
-    ) u_ram1 (
-        .clk_a (clk_render),
-        .we_a  (ram1_render_we),
-        .addr_a(ram1_render_addr),
-        .data_a(ram1_render_d),
-        .q_a   (ram1_render_q),
-
-        .clk_b (clk_render),
-        .we_b  (ram1_vid_we),
-        .addr_b(ram1_pb_addr),
-        .data_b(32'h00000000),
-        .q_b   (ram1_vid_q)
+    sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram1_b0 (
+        .clk_a(clk_render), .we_a(ram1_b0_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram1_b0_qa),
+        .clk_b(clk_render), .we_b(ram1_b0_we_b), .addr_b(ram1_pb_addr), .data_b(32'h00000000), .q_b(ram1_b0_q)
+    );
+    sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram1_b1 (
+        .clk_a(clk_render), .we_a(ram1_b1_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram1_b1_qa),
+        .clk_b(clk_render), .we_b(ram1_b1_we_b), .addr_b(ram1_pb_addr), .data_b(32'h00000000), .q_b(ram1_b1_q)
+    );
+    sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram1_b2 (
+        .clk_a(clk_render), .we_a(ram1_b2_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram1_b2_qa),
+        .clk_b(clk_render), .we_b(ram1_b2_we_b), .addr_b(ram1_pb_addr), .data_b(32'h00000000), .q_b(ram1_b2_q)
+    );
+    sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram1_b3 (
+        .clk_a(clk_render), .we_a(ram1_b3_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram1_b3_qa),
+        .clk_b(clk_render), .we_b(ram1_b3_we_b), .addr_b(ram1_pb_addr), .data_b(32'h00000000), .q_b(ram1_b3_q)
     );
 
     // ----------------------------------------------------------------

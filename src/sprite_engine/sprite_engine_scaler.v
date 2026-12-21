@@ -25,6 +25,8 @@ module sprite_engine_scaler (
     input  wire [11:0] x_scale,          // Q6 scale factor (64 = 1.0x, 2048 = 1/32x)
     input  wire        smooth_en,        // Linear interpolation enable
     input  wire        h_flip,           // Horizontal flip enable
+    input  wire        pair_en,          // 2 px/clk opaque pair emit enable (blend_mode 00 or 11 with alpha==255)
+    input  wire        pair_always_opaque, // 1 for blend_mode == 2'b00 (ignores alpha)
     input  wire [14:0] orig_w_px,        // Original width in source pixels
 
     // Source pixel input (from sprite_engine_decoder)
@@ -38,6 +40,8 @@ module sprite_engine_scaler (
 
     // Destination pixel output (to sprite_engine_blender / linebuf)
     output reg         dst_valid,
+    output reg         dst_pair,         // 1 = emit aligned 2-pixel pair with identical color/prio
+    output reg         dst_quad,         // 1 = emit aligned 4-pixel quad with identical color/prio
     output reg  [10:0] dst_x,            // Destination X coordinate in linebuf
     output reg  [7:0]  dst_r,
     output reg  [7:0]  dst_g,
@@ -92,13 +96,22 @@ module sprite_engine_scaler (
     wire fast_skip_2x = !h_flip && (x_scale == 12'd32) && (q6_accum[5:0] == 6'd0) &&
                         ((cur_dst_x <= -17'sd2) || fast_skip_off_r || !cur_opaque);
 
+    reg  pair_4x_hi;
+    wire pair_ok_x = pair_en && !h_flip && !cur_dst_x[0] && (q6_accum[5:0] == 6'd0) &&
+                     dst_in_bounds && cur_opaque && !fast_skip_off_r &&
+                     (pair_always_opaque || (cur_alpha == 8'hFF));
+    wire quad_4x   = pair_ok_x && !cur_dst_x[1] && (x_scale == 12'd16);
+    wire pair_4x   = pair_ok_x &&  cur_dst_x[1] && (x_scale == 12'd16);
+    wire pair_2x   = pair_ok_x && (x_scale == 12'd32);
+
     always @(*) begin
         skid_pop = 1'b0;
         if (can_consume) begin
             if (x_scale == 12'd64)
                 skid_pop = 1'b1;
             else if (x_scale < 12'd64)
-                skid_pop = fast_skip_4x || fast_skip_2x || (q6_accum[20:6] != next_q6[20:6]);
+                skid_pop = fast_skip_4x || fast_skip_2x || quad_4x || pair_2x || (pair_4x && pair_4x_hi) ||
+                           (!pair_4x && (q6_accum[20:6] != next_q6[20:6]));
             else
                 skid_pop = 1'b1;
         end
@@ -118,6 +131,9 @@ module sprite_engine_scaler (
             cur_dst_x     <= 17'sd0;
             src_px_cnt    <= 15'd0;
             dst_valid     <= 1'b0;
+            dst_pair      <= 1'b0;
+            dst_quad      <= 1'b0;
+            pair_4x_hi    <= 1'b0;
             dst_x         <= 11'd0;
             dst_r         <= 8'h00;
             dst_g         <= 8'h00;
@@ -148,6 +164,9 @@ module sprite_engine_scaler (
             ) : $signed({x_pos[15], x_pos});
             src_px_cnt    <= 15'd0;
             dst_valid     <= 1'b0;
+            dst_pair      <= 1'b0;
+            dst_quad      <= 1'b0;
+            pair_4x_hi    <= 1'b0;
             src_ack       <= (orig_w_px != 15'd0);
             prev_opaque   <= 1'b0;
             scaler_active <= (orig_w_px != 15'd0);
@@ -177,6 +196,8 @@ module sprite_engine_scaler (
                 if (x_scale == 12'd64) begin
                     // 1:1 Scale Pass-through (skip RMW for transparent pixels)
                     dst_valid   <= dst_in_bounds && cur_opaque;
+                    dst_pair    <= 1'b0;
+                    dst_quad    <= 1'b0;
                     dst_x       <= cur_dst_x[10:0];
                     dst_r       <= cur_r;
                     dst_g       <= cur_g;
@@ -187,17 +208,64 @@ module sprite_engine_scaler (
                     cur_dst_x   <= h_flip ? (cur_dst_x - 17'sd1) : (cur_dst_x + 17'sd1);
                     src_px_cnt  <= src_px_cnt + 15'd1;
                 end else if (x_scale < 12'd64) begin
-                    // Upscaling / Stretch (nearest-neighbor; SMOOTH_X removed for timing/area)
+                    // Upscaling / Stretch (nearest-neighbor; 4 px/clk quad for aligned 4x, 2 px/clk pair for 2x/4x)
                     if (fast_skip_4x) begin
                         dst_valid  <= 1'b0;
+                        dst_pair   <= 1'b0;
+                        dst_quad   <= 1'b0;
+                        pair_4x_hi <= 1'b0;
                         cur_dst_x  <= cur_dst_x + 17'sd4;
                         src_px_cnt <= src_px_cnt + 15'd1;
                     end else if (fast_skip_2x) begin
                         dst_valid  <= 1'b0;
+                        dst_pair   <= 1'b0;
+                        dst_quad   <= 1'b0;
+                        pair_4x_hi <= 1'b0;
+                        cur_dst_x  <= cur_dst_x + 17'sd2;
+                        src_px_cnt <= src_px_cnt + 15'd1;
+                    end else if (quad_4x) begin
+                        dst_valid  <= 1'b1;
+                        dst_pair   <= 1'b1;
+                        dst_quad   <= 1'b1;
+                        dst_x      <= cur_dst_x[10:0];
+                        dst_r      <= cur_r;
+                        dst_g      <= cur_g;
+                        dst_b      <= cur_b;
+                        dst_alpha  <= cur_alpha;
+                        dst_opaque <= 1'b1;
+                        cur_dst_x  <= cur_dst_x + 17'sd4;
+                        pair_4x_hi <= 1'b0;
+                        src_px_cnt <= src_px_cnt + 15'd1;
+                    end else if (pair_4x) begin
+                        dst_valid  <= 1'b1;
+                        dst_pair   <= 1'b1;
+                        dst_quad   <= 1'b0;
+                        dst_x      <= cur_dst_x[10:0];
+                        dst_r      <= cur_r;
+                        dst_g      <= cur_g;
+                        dst_b      <= cur_b;
+                        dst_alpha  <= cur_alpha;
+                        dst_opaque <= 1'b1;
+                        cur_dst_x  <= cur_dst_x + 17'sd2;
+                        pair_4x_hi <= ~pair_4x_hi;
+                        if (pair_4x_hi)
+                            src_px_cnt <= src_px_cnt + 15'd1;
+                    end else if (pair_2x) begin
+                        dst_valid  <= 1'b1;
+                        dst_pair   <= 1'b1;
+                        dst_quad   <= 1'b0;
+                        dst_x      <= cur_dst_x[10:0];
+                        dst_r      <= cur_r;
+                        dst_g      <= cur_g;
+                        dst_b      <= cur_b;
+                        dst_alpha  <= cur_alpha;
+                        dst_opaque <= 1'b1;
                         cur_dst_x  <= cur_dst_x + 17'sd2;
                         src_px_cnt <= src_px_cnt + 15'd1;
                     end else begin
                         dst_valid   <= dst_in_bounds && cur_opaque;
+                        dst_pair    <= 1'b0;
+                        dst_quad    <= 1'b0;
                         dst_x       <= cur_dst_x[10:0];
                         dst_r       <= cur_r;
                         dst_g       <= cur_g;
@@ -213,6 +281,8 @@ module sprite_engine_scaler (
                     end
                 end else begin
                     // Downscaling / Shrink (x_scale > 64)
+                    dst_pair   <= 1'b0;
+                    dst_quad   <= 1'b0;
                     src_px_cnt <= src_px_cnt + 15'd1;
                     if (x_scale == 12'd128) begin
                         // 2:1 Box-Filter: always pair (even, odd) source pixels -> 1 output pixel
@@ -262,6 +332,8 @@ module sprite_engine_scaler (
                 end
             end else begin
                 dst_valid <= 1'b0;
+                dst_pair  <= 1'b0;
+                dst_quad  <= 1'b0;
             end
         end
     end

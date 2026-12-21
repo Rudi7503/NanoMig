@@ -806,6 +806,12 @@ module sprite_engine (
 
     reg [23:0] old_rgb_r, rmw_s3_old_rgb;
     reg [7:0]  old_prio_r, rmw_s3_old_prio;
+    reg [7:0]  old_prio_b0_r, old_prio_b1_r, old_prio_b2_r, old_prio_b3_r;
+    reg [7:0]  rmw_s3_old_prio_b0, rmw_s3_old_prio_b1, rmw_s3_old_prio_b2, rmw_s3_old_prio_b3;
+    reg        rmw_s1_pair, rmw_s2_pair, rmw_s3_pair;
+    reg        rmw_s1_quad, rmw_s2_quad, rmw_s3_quad;
+    reg        blend_reg_pair, blend_reg_quad;
+    reg [3:0]  blend_reg_we_mask;
     (* syn_maxfan = 8 *) reg old_prio_nz_r;
     reg signed [16:0] blend_prod_r_r, blend_prod_g_r, blend_prod_b_r;
     reg [8:0]  blend_add_r_r, blend_add_g_r, blend_add_b_r;
@@ -813,8 +819,12 @@ module sprite_engine (
     reg [23:0] blend_reg_rgb;
 
     wire hazard_stall = is_blend && scale_dst_valid && scale_dst_opaque &&
-                        ((rmw_s1_valid && (rmw_s1_x == scale_dst_x)) ||
-                         (rmw_s2_valid && (rmw_s2_x == scale_dst_x)));
+                        ((rmw_s1_valid && ((rmw_s1_quad || scale_dst_quad) ? (rmw_s1_x[10:2] == scale_dst_x[10:2]) :
+                                           (rmw_s1_pair || scale_dst_pair) ? (rmw_s1_x[10:1] == scale_dst_x[10:1]) :
+                                                                             (rmw_s1_x == scale_dst_x))) ||
+                         (rmw_s2_valid && ((rmw_s2_quad || scale_dst_quad) ? (rmw_s2_x[10:2] == scale_dst_x[10:2]) :
+                                           (rmw_s2_pair || scale_dst_pair) ? (rmw_s2_x[10:1] == scale_dst_x[10:1]) :
+                                                                             (rmw_s2_x == scale_dst_x))));
     wire rmw_s0_push  = is_blend && scale_dst_valid && scale_dst_opaque && !hazard_stall;
 
     // Stage 2 combinational (uses rmw_s2_* and old_rgb_r/old_prio_r)
@@ -927,6 +937,23 @@ module sprite_engine (
             rmw_s2_valid     <= 1'b0;
             rmw_s3_valid     <= 1'b0;
             blend_reg_we     <= 1'b0;
+            blend_reg_we_mask <= 4'b0000;
+            blend_reg_pair   <= 1'b0;
+            blend_reg_quad   <= 1'b0;
+            rmw_s1_pair      <= 1'b0;
+            rmw_s2_pair      <= 1'b0;
+            rmw_s3_pair      <= 1'b0;
+            rmw_s1_quad      <= 1'b0;
+            rmw_s2_quad      <= 1'b0;
+            rmw_s3_quad      <= 1'b0;
+            old_prio_b0_r    <= 8'h00;
+            old_prio_b1_r    <= 8'h00;
+            old_prio_b2_r    <= 8'h00;
+            old_prio_b3_r    <= 8'h00;
+            rmw_s3_old_prio_b0 <= 8'h00;
+            rmw_s3_old_prio_b1 <= 8'h00;
+            rmw_s3_old_prio_b2 <= 8'h00;
+            rmw_s3_old_prio_b3 <= 8'h00;
             rmw_s1_x         <= 11'd0;
             rmw_s1_r         <= 8'd0;
             rmw_s1_g         <= 8'd0;
@@ -966,6 +993,8 @@ module sprite_engine (
             // Stage 0 -> Stage 1
             rmw_s1_valid <= rmw_s0_push;
             if (rmw_s0_push) begin
+                rmw_s1_pair  <= scale_dst_pair;
+                rmw_s1_quad  <= scale_dst_quad;
                 rmw_s1_x     <= scale_dst_x;
                 rmw_s1_r     <= scale_dst_r;
                 rmw_s1_g     <= scale_dst_g;
@@ -978,9 +1007,15 @@ module sprite_engine (
             // Stage 1 -> Stage 2 (latch BRAM/Forwarding old pixel)
             rmw_s2_valid <= rmw_s1_valid;
             if (rmw_s1_valid) begin
-                old_rgb_r    <= eff_old_rgb;
-                old_prio_r   <= eff_old_prio;
+                old_rgb_r     <= eff_old_rgb;
+                old_prio_r    <= eff_old_prio;
+                old_prio_b0_r <= eff_old_prio_b0;
+                old_prio_b1_r <= eff_old_prio_b1;
+                old_prio_b2_r <= eff_old_prio_b2;
+                old_prio_b3_r <= eff_old_prio_b3;
                 old_prio_nz_r <= (eff_old_prio != 8'h00);
+                rmw_s2_pair   <= rmw_s1_pair;
+                rmw_s2_quad   <= rmw_s1_quad;
                 rmw_s2_x     <= rmw_s1_x;
                 rmw_s2_r     <= rmw_s1_r;
                 rmw_s2_g     <= rmw_s1_g;
@@ -999,22 +1034,41 @@ module sprite_engine (
                 blend_add_r_r   <= add_r_w;
                 blend_add_g_r   <= add_g_w;
                 blend_add_b_r   <= add_b_w;
-                rmw_s3_x        <= rmw_s2_x;
-                rmw_s3_r        <= rmw_s2_r;
-                rmw_s3_g        <= rmw_s2_g;
-                rmw_s3_b        <= rmw_s2_b;
-                rmw_s3_alpha    <= rmw_s2_alpha;
-                rmw_s3_prio     <= rmw_s2_prio;
-                rmw_s3_blend    <= rmw_s2_blend;
-                rmw_s3_old_rgb  <= old_rgb_r;
-                rmw_s3_old_prio <= old_prio_r;
+                rmw_s3_pair        <= rmw_s2_pair;
+                rmw_s3_quad        <= rmw_s2_quad;
+                rmw_s3_x           <= rmw_s2_x;
+                rmw_s3_r           <= rmw_s2_r;
+                rmw_s3_g           <= rmw_s2_g;
+                rmw_s3_b           <= rmw_s2_b;
+                rmw_s3_alpha       <= rmw_s2_alpha;
+                rmw_s3_prio        <= rmw_s2_prio;
+                rmw_s3_blend       <= rmw_s2_blend;
+                rmw_s3_old_rgb     <= old_rgb_r;
+                rmw_s3_old_prio    <= old_prio_r;
+                rmw_s3_old_prio_b0 <= old_prio_b0_r;
+                rmw_s3_old_prio_b1 <= old_prio_b1_r;
+                rmw_s3_old_prio_b2 <= old_prio_b2_r;
+                rmw_s3_old_prio_b3 <= old_prio_b3_r;
             end
 
-            // Stage 3 -> Stage 4 (register writeback)
-            blend_reg_we   <= rmw_s3_valid && blend_comb_we;
+            // Stage 3 -> Stage 4 (register writeback; independent per-bank prio check for pair/quad)
+            blend_reg_we <= rmw_s3_valid && blend_comb_we;
+            if (rmw_s3_valid && (rmw_s3_quad || rmw_s3_pair) &&
+                ((rmw_s3_blend == 2'b00) || ((rmw_s3_blend == 2'b11) && (rmw_s3_alpha == 8'hFF)))) begin
+                blend_reg_we_mask <= {
+                    (rmw_s3_quad ||  rmw_s3_x[1]) && ((rmw_s3_old_prio_b3 == 8'h00) || (rmw_s3_prio >= rmw_s3_old_prio_b3)),
+                    (rmw_s3_quad ||  rmw_s3_x[1]) && ((rmw_s3_old_prio_b2 == 8'h00) || (rmw_s3_prio >= rmw_s3_old_prio_b2)),
+                    (rmw_s3_quad || !rmw_s3_x[1]) && ((rmw_s3_old_prio_b1 == 8'h00) || (rmw_s3_prio >= rmw_s3_old_prio_b1)),
+                    (rmw_s3_quad || !rmw_s3_x[1]) && ((rmw_s3_old_prio_b0 == 8'h00) || (rmw_s3_prio >= rmw_s3_old_prio_b0))
+                };
+            end else begin
+                blend_reg_we_mask <= 4'b0000;
+            end
+            blend_reg_pair <= rmw_s3_pair;
+            blend_reg_quad <= rmw_s3_quad;
             blend_reg_x    <= rmw_s3_x;
-            blend_reg_prio <= blend_comb_prio;
-            blend_reg_rgb  <= {blend_comb_r, blend_comb_g, blend_comb_b};
+            blend_reg_prio <= rmw_s3_pair ? rmw_s3_prio : blend_comb_prio;
+            blend_reg_rgb  <= rmw_s3_pair ? {rmw_s3_r, rmw_s3_g, rmw_s3_b} : {blend_comb_r, blend_comb_g, blend_comb_b};
         end
     end
 
@@ -1025,6 +1079,8 @@ module sprite_engine (
     // Submodule 4: Q6 Hardware Scaler
     // ----------------------------------------------------------------
     wire        scale_dst_valid;
+    wire        scale_dst_pair;
+    wire        scale_dst_quad;
     wire [10:0] scale_dst_x;
     wire [7:0]  scale_dst_r;
     wire [7:0]  scale_dst_g;
@@ -1043,6 +1099,8 @@ module sprite_engine (
         .x_scale    (spr_x_scale),
         .smooth_en  (spr_smooth),
         .h_flip     (spr_h_flip),
+        .pair_en    ((spr_blend_mode == 2'b00) || (spr_blend_mode == 2'b11)),
+        .pair_always_opaque (spr_blend_mode == 2'b00),
         .orig_w_px  (spr_w_px),
 
         .src_valid  (dec_out_valid),
@@ -1054,6 +1112,8 @@ module sprite_engine (
         .src_ack    (scale_src_ack),
 
         .dst_valid  (scale_dst_valid),
+        .dst_pair   (scale_dst_pair),
+        .dst_quad   (scale_dst_quad),
         .dst_x      (scale_dst_x),
         .dst_r      (scale_dst_r),
         .dst_g      (scale_dst_g),
@@ -1067,6 +1127,7 @@ module sprite_engine (
     // Submodule 5: Hardware Alpha-Blender (pipelined in RMW above)
     // ----------------------------------------------------------------
     wire [7:0]  eff_old_prio;
+    wire [7:0]  eff_old_prio_b0, eff_old_prio_b1, eff_old_prio_b2, eff_old_prio_b3;
     wire [23:0] eff_old_rgb;
 
     // ----------------------------------------------------------------
@@ -1098,12 +1159,19 @@ module sprite_engine (
         .clip_xmax       (clip_xmax),
 
         .wr_en           (render_wr_en),
+        .wr_pair         (blend_reg_pair),
+        .wr_quad         (blend_reg_quad),
+        .wr_we_mask      (blend_reg_we_mask),
         .wr_x            (is_blend ? blend_reg_x    : scale_dst_x),
         .wr_prio         (is_blend ? blend_reg_prio : spr_prio),
         .wr_rgb          (is_blend ? blend_reg_rgb  : {scale_dst_r, scale_dst_g, scale_dst_b}),
 
         .rd_render_x     (scale_dst_x),
         .eff_old_prio    (eff_old_prio),
+        .eff_old_prio_b0 (eff_old_prio_b0),
+        .eff_old_prio_b1 (eff_old_prio_b1),
+        .eff_old_prio_b2 (eff_old_prio_b2),
+        .eff_old_prio_b3 (eff_old_prio_b3),
         .eff_old_rgb     (eff_old_rgb),
         .render_ready    (render_ready),
 

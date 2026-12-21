@@ -201,6 +201,8 @@ Start:
                 BSR     Init_Storm_Audio
                 BSR     Run_Cinematic_Intro
                 BSR     Init_Storm_Audio        ; Reset clean race mix after intro
+                CLR.W   PeakCyc
+                CLR.W   PeakOvr
                 BSR     Draw_Top_Bar
 
 ; ------------------------------------------------------------------------------
@@ -383,7 +385,7 @@ Start:
                 ; --------------------------------------------------------------
                 MOVE.W  SkyScroll,D2
                 LSR.W   #1,D2
-                MOVE.W  #140,D3
+                MOVE.W  #40,D3
                 SUB.W   D2,D3
 
                 MOVE.W  #60,(A4)+
@@ -408,7 +410,7 @@ Start:
                 MOVE.W  #$0001,(A4)+
 
                 ADDI.W  #640,D3
-                CMPI.W  #1480,D3
+                CMPI.W  #1540,D3
                 BGE.S   .sky_done
                 MOVE.W  #60,(A4)+
                 MOVE.W  D3,(A4)+
@@ -518,15 +520,15 @@ Start:
                 MULS.W  D3,D4
                 ASR.L   #6,D4                   ; Smooth +/-240 max curve
                 SUB.W   PlayerOffX,D4
-                CMPI.W  #-155,D4
+                CMPI.W  #-65,D4
                 BGE.S   .rc_hi
-                MOVE.W  #-155,D4
+                MOVE.W  #-65,D4
 .rc_hi:
-                CMPI.W  #115,D4
+                CMPI.W  #65,D4
                 BLE.S   .rc_ok
-                MOVE.W  #115,D4
+                MOVE.W  #65,D4
 .rc_ok:
-                MOVE.W  #20,D5                  ; Centered: 820 - 800 = 20 (1600 ticks wide!)
+                MOVE.W  #-10,D5                 ; Centered: covers 55..1525 at ALL curve angles!
                 ADD.W   D4,D5
 
                 MOVE.L  A2,D6
@@ -596,13 +598,13 @@ Start:
                 MULS.W  D1,D6
                 ASR.L   #6,D6                   ; Matches road curve scale!
                 SUB.W   PlayerOffX,D6
-                CMPI.W  #-155,D6
+                CMPI.W  #-65,D6
                 BGE.S   .oc_hi
-                MOVE.W  #-155,D6
+                MOVE.W  #-65,D6
 .oc_hi:
-                CMPI.W  #155,D6
+                CMPI.W  #65,D6
                 BLE.S   .oc_ok
-                MOVE.W  #155,D6
+                MOVE.W  #65,D6
 .oc_ok:
                 ADDI.W  #820,D6
 
@@ -1519,13 +1521,29 @@ Draw_Top_Bar:
                 BSR     FmtDec3
 
                 MOVE.W  SPR_PERF_CYC,D0
+                CMP.W   PeakCyc,D0
+                BLS.S   .no_peak_cyc
+                MOVE.W  D0,PeakCyc
+.no_peak_cyc:
                 LEA     HudCyc,A0
+                BSR     FmtDec5
+
+                MOVE.W  PeakCyc,D0
+                LEA     HudMaxCyc,A0
                 BSR     FmtDec5
 
                 MOVE.W  SPR_STATUS,D0
                 LSR.W   #8,D0
                 ANDI.W  #$00FF,D0
+                CMP.W   PeakOvr,D0
+                BLS.S   .no_peak_ovr
+                MOVE.W  D0,PeakOvr
+.no_peak_ovr:
                 LEA     HudOvr,A0
+                BSR     FmtDec3
+
+                MOVE.W  PeakOvr,D0
+                LEA     HudMaxOvr,A0
                 BSR     FmtDec3
 
                 MOVE.L  GfxBase,A6
@@ -2039,12 +2057,14 @@ TxtIntroBarEnd:
 
 StatusBuf:      DC.B    "L"
 HudLap:         DC.B    "01 "
-HudSpd:         DC.B    "230KMH "
-HudWth:         DC.B    "STRM | SPR:"
-HudSpr:         DC.B    "048 MAX:"
-HudMax:         DC.B    "000 CYC:"
-HudCyc:         DC.B    "00000 OVR:"
-HudOvr:         DC.B    "000 [W=Stm TAB]"
+HudSpd:         DC.B    "230K "
+HudWth:         DC.B    "STRM S:"
+HudSpr:         DC.B    "048 M:"
+HudMax:         DC.B    "000 C:"
+HudCyc:         DC.B    "00000 MC:"
+HudMaxCyc:      DC.B    "00000 O:"
+HudOvr:         DC.B    "000 MO:"
+HudMaxOvr:      DC.B    "000 [W=Stm TAB]"
 StatusBufEnd:
                 EVEN
 
@@ -2069,6 +2089,8 @@ SteerDir:       DC.W    0
 SkyScroll:      DC.W    0
 EmittedSprCnt:  DC.W    0
 CurTotalSpr:    DC.W    48
+PeakCyc:        DC.W    0
+PeakOvr:        DC.W    0
 SeqStep:        DC.W    0
 SeqTick:        DC.W    0
 ScreechVol:     DC.W    0
