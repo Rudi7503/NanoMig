@@ -50,7 +50,7 @@ set_false_path -from [get_regs {sysctrl/system_*}]
 # pll_hdmi/u_pll_init drives static power-on PLL lock/reset status from clk_osc into clk28/clk85
 set_false_path -from [get_regs {pll_hdmi/u_pll_init/*}]
 
-// --- Tang Console 138K Onboard DDR3 (400 MHz DRAM, 100 MHz ui_clk) ---
+# --- Tang Console 138K Onboard DDR3 (400 MHz DRAM, 100 MHz ui_clk) ---
 create_clock -name clk400 -period 2.5 -waveform {0 1.25} [get_nets {u_ddr3_sub/memory_clk}]
 create_clock -name ddr3_sysclk -period 10 -waveform {0 5} [get_pins {u_ddr3_sub/u_ddr3/gw3_top/u_ddr_phy_top/fclkdiv/CLKOUT}]
 set_clock_groups -asynchronous -group [get_clocks {clk_osc}] -group [get_clocks {clk400}] -group [get_clocks {ddr3_sysclk}] -group [get_clocks {clk85 clk85_shift clk_hdmi clk28 clk_flash}]

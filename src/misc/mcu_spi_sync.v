@@ -210,18 +210,17 @@ wire bit_osd = mcu_osd_din[bit_idx];
 wire bit_sdc_live = mcu_sdc_din[bit_idx];
 wire bit_sdc_hold = status_hold[bit_idx];
 wire bit_sdc_prev = (bit_idx == 3'd7) && preview_hold[1];
-wire bit_sdc = status_valid ? bit_sdc_hold :
-               (bit_sdc_prev ? preview_hold[0] : bit_sdc_live);
+wire sel_l = spi_target_is3 && !status_valid && !bit_sdc_prev;
+wire sel_p = spi_target_is3 && !status_valid &&  bit_sdc_prev;
+wire sel_h = spi_target_is3 &&  status_valid;
+wire g0 = (spi_target_is0 && bit_sys) || (spi_target_is1 && bit_hid);
+wire g1 = (spi_target_is2 && bit_osd) || (sel_p && preview_hold[0]);
+wire g2 = (sel_l && bit_sdc_live) || (sel_h && bit_sdc_hold);
 
 // Strictly combinational MISO (Rule 19/20): do NOT register on posedge or negedge clk_fast
 // (clk28 targets osd/sd_card update mcu_*_din after byte_done, and negedge adds +5.842 ns).
 // Register pmod_io_dout separately so spi_io_dout (FANOUT=1) is not pulled toward V19 (pmod_companion_dout).
-assign spi_io_dout = !ss_high && (
-    (spi_target_is0 && bit_sys) ||
-    (spi_target_is1 && bit_hid) ||
-    (spi_target_is2 && bit_osd) ||
-    (spi_target_is3 && bit_sdc)
-);
+assign spi_io_dout = !ss_high && (g0 || g1 || g2);
 
 reg pmod_io_dout_r = 1'b0;
 always @(posedge clk_fast)

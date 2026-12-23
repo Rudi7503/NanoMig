@@ -18,21 +18,22 @@ IO_PORT "spi_sclk" PULL_MODE=NONE DRIVE=OFF IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
 IO_LOC "spi_dat" R13; // TDI GPIO3 MOSI
 IO_PORT "spi_dat" PULL_MODE=NONE DRIVE=OFF IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
 IO_LOC "spi_dir" U13; // TDO GPIO2 MISO 3K3 PD Board
-IO_PORT "spi_dir" PULL_MODE=NONE DRIVE=16 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
+IO_PORT "spi_dir" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
 INS_LOC "mcu/spi_dir_d_s" R108C114;
-INS_LOC "mcu/n413_s0" R108C113;
-INS_LOC "mcu/n413_s1" R108C113;
-INS_LOC "mcu/n413_s2" R108C113;
-INS_LOC "mcu/n413_s4" R108C113;
-INS_LOC "mcu/n413_s5" R108C113;
-INS_LOC "mcu/bit_sdc_live_s16" R107C113;
-INS_LOC "mcu/bit_sdc_live_s17" R107C113;
-INS_LOC "mcu/bit_sdc_live_s18" R107C113;
-INS_LOC "mcu/bit_sdc_live_s19" R107C113;
-INS_LOC "mcu/bit_sdc_hold_s16" R108C112;
-INS_LOC "mcu/bit_sdc_hold_s17" R108C112;
-INS_LOC "mcu/bit_sdc_hold_s18" R108C112;
-INS_LOC "mcu/bit_sdc_hold_s19" R108C112;
+INS_LOC "mcu/n423_s0" R108C113;
+INS_LOC "mcu/n423_s1" R108C113;
+INS_LOC "mcu/n423_s2" R108C113;
+INS_LOC "mcu/n423_s3" R108C113;
+INS_LOC "mcu/n423_s4" R108C113;
+INS_LOC "mcu/n423_s5" R108C113;
+INS_LOC "mcu/bit_sdc_live_s56" R107C113;
+INS_LOC "mcu/bit_sdc_live_s57" R107C113;
+INS_LOC "mcu/bit_sdc_live_s58" R107C113;
+INS_LOC "mcu/bit_sdc_live_s59" R107C113;
+INS_LOC "mcu/bit_sdc_hold_s56" R108C112;
+INS_LOC "mcu/bit_sdc_hold_s57" R108C112;
+INS_LOC "mcu/bit_sdc_hold_s58" R108C112;
+INS_LOC "mcu/bit_sdc_hold_s59" R108C112;
 INS_LOC "mcu/bit_sys_s56" R107C114;
 INS_LOC "mcu/bit_sys_s57" R107C114;
 INS_LOC "mcu/bit_sys_s58" R107C114;
@@ -90,8 +91,6 @@ INS_LOC "sd_card/data_out_4_s0" R106C113;
 INS_LOC "sd_card/data_out_5_s0" R106C113;
 INS_LOC "sd_card/data_out_6_s0" R106C113;
 INS_LOC "sd_card/data_out_7_s0" R106C113;
-INS_LOC "sd_card/data_out_7_s3" R105C111;
-INS_LOC "sd_card/data_out_0_s5" R105C111;
 IO_LOC "spi_irqn" U15; // UART TX
 IO_PORT "spi_irqn" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
 
