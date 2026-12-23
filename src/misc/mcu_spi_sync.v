@@ -49,6 +49,9 @@ module mcu_spi_sync #(
 // FFs causes metastable divergence between spi_cnt, spi_sr_in, and byte_done!
 (* syn_preserve = 1 *) reg ss_n_s0 = 1'b0; // active-low CSN (INIT=0 prevents Gowin DFFSE/DFFCE duplication)
 (* syn_preserve = 1 *) reg ss_n_s1 = 1'b0;
+reg ss_n_s2 = 1'b0;
+reg ss_n_s3 = 1'b0;
+reg ss_n_s4 = 1'b0;
 (* syn_preserve = 1 *) reg sclk_s0 = 1'b0;
 (* syn_preserve = 1 *) reg sclk_s1 = 1'b0;
 (* syn_preserve = 1 *) reg sclk_s2 = 1'b0;
@@ -58,6 +61,9 @@ module mcu_spi_sync #(
 always @(posedge clk_fast) begin
     ss_n_s0 <= !spi_io_ss;
     ss_n_s1 <= ss_n_s0;
+    ss_n_s2 <= ss_n_s1;
+    ss_n_s3 <= ss_n_s2;
+    ss_n_s4 <= ss_n_s3;
     sclk_s0 <= spi_io_clk;
     sclk_s1 <= sclk_s0;
     sclk_s2 <= sclk_s1;
@@ -65,7 +71,10 @@ always @(posedge clk_fast) begin
     din_s1  <= din_s0;
 end
 
-wire ss_high   = !ss_n_s1;
+wire ss_high   = !ss_n_s1; // immediate MISO gate at CS↑
+// Hold internal frame state ~35 ns (3 clk_fast cycles) past CS↑ so a fast CS↑ (e.g. 10 ns)
+// never drops the final sclk_fall byte (e.g. F12 OSD enable "02 01 01").
+wire ss_rst    = !(ss_n_s1 || ss_n_s2 || ss_n_s3 || ss_n_s4);
 wire sclk_fall = sclk_s2 && !sclk_s1;
 
 // bit counter and MOSI shift register in clk_fast domain
@@ -83,10 +92,10 @@ reg       spi_target_is3 = 1'b0;
 reg       req_85        = 1'b0;
 reg       req_start     = 1'b0;
 
-wire byte_done = !ss_high && sclk_fall && spi_cnt_is7;
+wire byte_done = !ss_rst && sclk_fall && spi_cnt_is7;
 
 always @(posedge clk_fast) begin
-    if (ss_high) begin
+    if (ss_rst) begin
         spi_cnt        <= 3'd0;
         spi_in_cnt     <= 4'd0;
         spi_cnt_is7    <= 1'b0;
