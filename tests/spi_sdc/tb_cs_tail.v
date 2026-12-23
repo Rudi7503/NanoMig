@@ -85,17 +85,33 @@ module tb_cs_tail;
         end
     endtask
 
-    integer ph, tail_ns, fails, total;
+    integer sdc_cnt = 0;
+    reg [7:0] last_sdc = 0;
+    always @(posedge clk) begin
+        if (mcu_sdc_strobe) begin
+            sdc_cnt = sdc_cnt + 1;
+            last_sdc = mcu_dout;
+        end
+    end
+
+    integer ph, tail_ns, gap_ns, fails, total, b2b_fails, b2b_total;
     integer tails [0:3];
-    integer ti;
+    integer gaps [0:3];
+    integer ti, gi;
 
     initial begin
         tails[0] = 0;
         tails[1] = 5;
         tails[2] = 10;
         tails[3] = 30;
+        gaps[0]  = 20;
+        gaps[1]  = 30;
+        gaps[2]  = 40;
+        gaps[3]  = 50;
         fails = 0;
         total = 0;
+        b2b_fails = 0;
+        b2b_total = 0;
 
         for (ti = 0; ti < 4; ti = ti + 1) begin
             tail_ns = tails[ti];
@@ -120,10 +136,41 @@ module tb_cs_tail;
             $display("Checked tail=%0dns (120 phases) -> cumulative fails=%0d", tail_ns, fails);
         end
 
-        if (fails == 0)
-            $display("PASS: 0/%0d lost last bytes across 0/5/10/30 ns CS-up tails!", total);
+        // Part 2: Back-to-back OSD (02 01 01) -> CS-high gap -> SDC (03 00 55)
+        for (gi = 0; gi < 4; gi = gi + 1) begin
+            gap_ns = gaps[gi];
+            for (ph = 0; ph < 120; ph = ph + 1) begin
+                ss = 1; sck = 0; din = 0;
+                #400000;
+                #(ph * 100);
+                osd_cnt = 0; last_osd = 0;
+                sdc_cnt = 0; last_sdc = 0;
+                ss = 0;
+                #40000;
+                send_byte(8'h02, 0);
+                send_byte(8'h01, 0);
+                send_byte_tail(8'h01, 30000);
+                #(gap_ns * 1000);
+                ss = 0;
+                #40000;
+                send_byte(8'h03, 0);
+                send_byte(8'h00, 0);
+                send_byte_tail(8'h55, 30000);
+                #300000;
+                b2b_total = b2b_total + 1;
+                if (osd_cnt !== 2 || last_osd !== 8'h01 || sdc_cnt !== 2 || last_sdc !== 8'h55) begin
+                    b2b_fails = b2b_fails + 1;
+                    if (b2b_fails <= 5)
+                        $display("FAIL b2b gap=%0dns ph=%0d osd=%0d/%h sdc=%0d/%h", gap_ns, ph, osd_cnt, last_osd, sdc_cnt, last_sdc);
+                end
+            end
+            $display("Checked b2b CS-high=%0dns (120 phases) -> cumulative fails=%0d", gap_ns, b2b_fails);
+        end
+
+        if (fails == 0 && b2b_fails == 0)
+            $display("PASS: 0/%0d CS-up tails + 0/%0d back-to-back frame gaps (20/30/40/50ns)!", total, b2b_total);
         else
-            $display("FAIL: %0d/%0d lost last bytes!", fails, total);
+            $display("FAIL: tail=%0d/%0d b2b=%0d/%0d", fails, total, b2b_fails, b2b_total);
         $finish;
     end
 endmodule

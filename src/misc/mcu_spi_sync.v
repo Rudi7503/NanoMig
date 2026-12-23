@@ -75,6 +75,8 @@ wire ss_high   = !ss_n_s1; // immediate MISO gate at CS↑
 // Hold internal frame state ~35 ns (3 clk_fast cycles) past CS↑ so a fast CS↑ (e.g. 10 ns)
 // never drops the final sclk_fall byte (e.g. F12 OSD enable "02 01 01").
 wire ss_rst    = !(ss_n_s1 || ss_n_s2 || ss_n_s3 || ss_n_s4);
+// Detect a new CS↓ even if CS-high gap was < 35 ns so back-to-back frames never merge.
+wire cs_start  = ss_n_s1 && !ss_n_s2;
 wire sclk_fall = sclk_s2 && !sclk_s1;
 
 // bit counter and MOSI shift register in clk_fast domain
@@ -92,10 +94,10 @@ reg       spi_target_is3 = 1'b0;
 reg       req_85        = 1'b0;
 reg       req_start     = 1'b0;
 
-wire byte_done = !ss_rst && sclk_fall && spi_cnt_is7;
+wire byte_done = !ss_rst && !cs_start && sclk_fall && spi_cnt_is7;
 
 always @(posedge clk_fast) begin
-    if (ss_rst) begin
+    if (ss_rst || cs_start) begin
         spi_cnt        <= 3'd0;
         spi_in_cnt     <= 4'd0;
         spi_cnt_is7    <= 1'b0;
