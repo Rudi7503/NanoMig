@@ -97,7 +97,7 @@ reg       req_start     = 1'b0;
 wire byte_done = !ss_rst && !cs_start && sclk_fall && spi_cnt_is7;
 
 always @(posedge clk_fast) begin
-    if (ss_rst || cs_start) begin
+    if (ss_rst) begin
         spi_cnt        <= 3'd0;
         spi_in_cnt     <= 4'd0;
         spi_cnt_is7    <= 1'b0;
@@ -106,6 +106,21 @@ always @(posedge clk_fast) begin
         spi_target_is1 <= 1'b0;
         spi_target_is2 <= 1'b0;
         spi_target_is3 <= 1'b0;
+    end else if (cs_start) begin
+        spi_in_cnt     <= 4'd0;
+        spi_cnt_is7    <= 1'b0;
+        spi_in_nz      <= 1'b0;
+        spi_target_is0 <= 1'b0;
+        spi_target_is1 <= 1'b0;
+        spi_target_is2 <= 1'b0;
+        spi_target_is3 <= 1'b0;
+        // Never swallow bit 0 if the first sclk_fall arrives simultaneously with CS↓
+        if (sclk_fall) begin
+            spi_cnt   <= 3'd1;
+            spi_sr_in <= { 6'd0, din_s1 };
+        end else begin
+            spi_cnt   <= 3'd0;
+        end
     end else if (sclk_fall) begin
         spi_cnt     <= spi_cnt + 3'd1;
         spi_cnt_is7 <= (spi_cnt == 3'd6);

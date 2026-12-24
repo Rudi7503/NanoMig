@@ -171,6 +171,35 @@ module tb_cs_tail;
             $display("PASS: 0/%0d CS-up tails + 0/%0d back-to-back frame gaps (20/30/40/50ns)!", total, b2b_total);
         else
             $display("FAIL: tail=%0d/%0d b2b=%0d/%0d", fails, total, b2b_fails, b2b_total);
+
+        // Part 3: Ultra-fast CS↓ -> first SCLK (0/5/10/20 ns)
+        begin : fast_cs_blk
+            integer leads [0:3];
+            integer li, f_fails;
+            leads[0] = 0; leads[1] = 5; leads[2] = 10; leads[3] = 20;
+            f_fails = 0;
+            for (li = 0; li < 4; li = li + 1) begin
+                for (ph = 0; ph < 120; ph = ph + 1) begin
+                    ss = 1; sck = 0; din = 0;
+                    #400000;
+                    #(ph * 100);
+                    osd_cnt = 0; last_osd = 0;
+                    ss = 0;
+                    #(leads[li] * 1000);
+                    send_byte(8'h02, 0);
+                    send_byte(8'h01, 0);
+                    send_byte_tail(8'h01, 30000);
+                    #300000;
+                    if (osd_cnt !== 2 || last_osd !== 8'h01)
+                        f_fails = f_fails + 1;
+                end
+                $display("Checked CS-down->SCLK=%0dns (120 phases) -> cumulative fails=%0d", leads[li], f_fails);
+            end
+            if (f_fails == 0)
+                $display("PASS: 0/480 ultra-fast CS-down -> SCLK leads!");
+            else
+                $display("FAIL: %0d/480 ultra-fast CS-down -> SCLK leads!", f_fails);
+        end
         $finish;
     end
 endmodule
