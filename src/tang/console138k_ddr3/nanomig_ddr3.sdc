@@ -42,7 +42,8 @@ set_max_delay 12.4 -from [get_clocks {clk85}] -to [get_ports {spi_dir}]
 set_max_delay 12.4 -from [get_clocks {clk28}] -to [get_ports {spi_dir}]
 
 # Debug LED counters run on clk28; do not constrain async sclk_s -> led_spi_cnt
-set_false_path -to [get_regs {led_spi_cnt*}]
+# set_false_path -to [get_regs {led_spi_cnt*}]
+set_false_path -from [get_regs {diag_sys_seen_85*}] -to [get_regs {diag_sys_seen_s1*}]
 
 # sysctrl runs on clk85 for 16 MHz zero-gap SPI XML reads; its static config outputs feed clk28 logic
 set_false_path -from [get_regs {sysctrl/system_*}]

@@ -673,7 +673,7 @@ nanomig nanomig
 (
  .clk_sys(clk_28m),
 `ifdef SPR_USE_DDR3
- .clk_spr_render(ddr3_ui_clk_out),
+ .clk_spr_render(clk_85m), // Keep synchronous clk_85m (async 100MHz ui_clk caused Kick 3.1 red screen)
 `else
  .clk_spr_render(clk_85m),
 `endif
@@ -1141,7 +1141,7 @@ wire ddr3_pll_lock;
 ddr3_sprite_subsystem u_ddr3_sub (
 	.clk_50m                  ( clk                      ),
 	.rst_n                    ( reset_n                  ),
-	.clk_render               ( ddr3_ui_clk_out          ),
+	.clk_render               ( clk_85m                  ), // Keep synchronous clk_85m; adapter handles CDC to 100MHz ui_clk
 	.spr_rst_n                ( pll_lock                 ),
 	.avm_address              ( spr_mem_address          ),
 	.avm_burstcount           ( spr_mem_burstcount       ),
@@ -1981,9 +1981,29 @@ reg diag_cmd0_seen_28 = 1'b0;
 reg [22:0] led_hid_cnt = 23'd0;
 reg [22:0] led_spi_cnt = 23'd0;
 reg [22:0] led_osd_cnt = 23'd0;
+reg diag_sys_seen_85 = 1'b0;
+always @(posedge clk_85m) begin
+    if (!pll_lock)
+        diag_sys_seen_85 <= 1'b0;
+    else if (mcu_sys_strobe)
+        diag_sys_seen_85 <= 1'b1;
+end
+(* syn_preserve = 1 *) reg diag_sys_seen_s1 = 1'b0;
+reg diag_sys_seen_28 = 1'b0;
+reg diag_sdc_seen_28 = 1'b0;
+reg diag_osd_seen_28 = 1'b0;
 always @(posedge clk_28m) begin
     diag_cmd0_seen_s1 <= diag_cmd0_seen_85;
     diag_cmd0_seen_28 <= diag_cmd0_seen_s1;
+    diag_sys_seen_s1  <= diag_sys_seen_85;
+    diag_sys_seen_28  <= diag_sys_seen_s1;
+    if (!pll_lock) begin
+        diag_sdc_seen_28 <= 1'b0;
+        diag_osd_seen_28 <= 1'b0;
+    end else begin
+        if (mcu_sdc_strobe) diag_sdc_seen_28 <= 1'b1;
+        if (mcu_osd_strobe) diag_osd_seen_28 <= 1'b1;
+    end
     if (mcu_hid_strobe)                         led_hid_cnt <= 23'd5_600_000;
     else if (led_hid_cnt != 23'd0)              led_hid_cnt <= led_hid_cnt - 23'd1;
 
@@ -1997,9 +2017,14 @@ end
 // Gruen (V13 hat keinen Vorwiderstand) auf ~3% PWM dimmen, damit Rot/Blau nicht ueberstrahlt werden
 wire diag_green_pwm = (diag_slot_cnt[15:11] == 5'd0);
 
-wire diag_blue_on  = (led_hid_cnt != 23'd0); // Blau: Tastatur/Maus HID vom BL616
-wire diag_red_on   = (led_spi_cnt != 23'd0); // Rot:  SPI CS / SYS-Verkehr vom BL616
-wire diag_green_on = (led_osd_cnt != 23'd0) && diag_green_pwm; // Gruen: OSD/SD-Verkehr vom BL616
+// Sticky SPI-Stufen-Diagnose, streng exklusiv (immer nur 1 Farbe an, ohne diag_crc_ok):
+//   Blau  (leds[0]) : mcu_osd_strobe (F12-OSD, Target 2) empfangen
+//   Rot   (leds[1]) : mcu_sdc_strobe (SD-Karte, Target 3) empfangen, noch kein OSD
+//   Gruen (leds[2]) : mcu_sys_strobe (sysctrl / amiga.xml, Target 0), noch kein SD/OSD
+//   AUS             : nicht einmal mcu_sys_strobe empfangen
+wire diag_blue_on   = diag_osd_seen_28;
+wire diag_red_on    = !diag_osd_seen_28 && diag_sdc_seen_28;
+wire diag_green_on  = !diag_osd_seen_28 && !diag_sdc_seen_28 && diag_sys_seen_28 && diag_green_pwm;
 
 // Tang Console 138K LED-Polaritaet (hardware-verifiziert):
 // leds[0] (G11/Blau) & leds[1] (U12/Rot): Active-HIGH (1 = AN, 0 = AUS)
