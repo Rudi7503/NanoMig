@@ -49,9 +49,6 @@ module mcu_spi_sync #(
 // FFs causes metastable divergence between spi_cnt, spi_sr_in, and byte_done!
 (* syn_preserve = 1 *) reg ss_n_s0 = 1'b0; // active-low CSN (INIT=0 prevents Gowin DFFSE/DFFCE duplication)
 (* syn_preserve = 1 *) reg ss_n_s1 = 1'b0;
-reg ss_n_s2 = 1'b0;
-reg ss_n_s3 = 1'b0;
-reg ss_n_s4 = 1'b0;
 (* syn_preserve = 1 *) reg sclk_s0 = 1'b0;
 (* syn_preserve = 1 *) reg sclk_s1 = 1'b0;
 (* syn_preserve = 1 *) reg sclk_s2 = 1'b0;
@@ -61,9 +58,6 @@ reg ss_n_s4 = 1'b0;
 always @(posedge clk_fast) begin
     ss_n_s0 <= !spi_io_ss;
     ss_n_s1 <= ss_n_s0;
-    ss_n_s2 <= ss_n_s1;
-    ss_n_s3 <= ss_n_s2;
-    ss_n_s4 <= ss_n_s3;
     sclk_s0 <= spi_io_clk;
     sclk_s1 <= sclk_s0;
     sclk_s2 <= sclk_s1;
@@ -71,12 +65,7 @@ always @(posedge clk_fast) begin
     din_s1  <= din_s0;
 end
 
-wire ss_high   = !ss_n_s1; // immediate MISO gate at CS↑
-// Hold internal frame state ~35 ns (3 clk_fast cycles) past CS↑ so a fast CS↑ (e.g. 10 ns)
-// never drops the final sclk_fall byte (e.g. F12 OSD enable "02 01 01").
-wire ss_rst    = !(ss_n_s1 || ss_n_s2 || ss_n_s3 || ss_n_s4);
-// Detect a new CS↓ even if CS-high gap was < 35 ns so back-to-back frames never merge.
-wire cs_start  = ss_n_s1 && !ss_n_s2;
+wire ss_high   = !ss_n_s1;
 wire sclk_fall = sclk_s2 && !sclk_s1;
 
 // bit counter and MOSI shift register in clk_fast domain
@@ -94,10 +83,10 @@ reg       spi_target_is3 = 1'b0;
 reg       req_85        = 1'b0;
 reg       req_start     = 1'b0;
 
-wire byte_done = !ss_rst && !cs_start && sclk_fall && spi_cnt_is7;
+wire byte_done = !ss_high && sclk_fall && spi_cnt_is7;
 
 always @(posedge clk_fast) begin
-    if (ss_rst) begin
+    if (ss_high) begin
         spi_cnt        <= 3'd0;
         spi_in_cnt     <= 4'd0;
         spi_cnt_is7    <= 1'b0;
@@ -106,21 +95,6 @@ always @(posedge clk_fast) begin
         spi_target_is1 <= 1'b0;
         spi_target_is2 <= 1'b0;
         spi_target_is3 <= 1'b0;
-    end else if (cs_start) begin
-        spi_in_cnt     <= 4'd0;
-        spi_cnt_is7    <= 1'b0;
-        spi_in_nz      <= 1'b0;
-        spi_target_is0 <= 1'b0;
-        spi_target_is1 <= 1'b0;
-        spi_target_is2 <= 1'b0;
-        spi_target_is3 <= 1'b0;
-        // Never swallow bit 0 if the first sclk_fall arrives simultaneously with CS↓
-        if (sclk_fall) begin
-            spi_cnt   <= 3'd1;
-            spi_sr_in <= { 6'd0, din_s1 };
-        end else begin
-            spi_cnt   <= 3'd0;
-        end
     end else if (sclk_fall) begin
         spi_cnt     <= spi_cnt + 3'd1;
         spi_cnt_is7 <= (spi_cnt == 3'd6);
@@ -236,17 +210,18 @@ wire bit_osd = mcu_osd_din[bit_idx];
 wire bit_sdc_live = mcu_sdc_din[bit_idx];
 wire bit_sdc_hold = status_hold[bit_idx];
 wire bit_sdc_prev = (bit_idx == 3'd7) && preview_hold[1];
-wire sel_l = spi_target_is3 && !status_valid && !bit_sdc_prev;
-wire sel_p = spi_target_is3 && !status_valid &&  bit_sdc_prev;
-wire sel_h = spi_target_is3 &&  status_valid;
-wire g0 = (spi_target_is0 && bit_sys) || (spi_target_is1 && bit_hid);
-wire g1 = (spi_target_is2 && bit_osd) || (sel_p && preview_hold[0]);
-wire g2 = (sel_l && bit_sdc_live) || (sel_h && bit_sdc_hold);
+wire bit_sdc = status_valid ? bit_sdc_hold :
+               (bit_sdc_prev ? preview_hold[0] : bit_sdc_live);
 
 // Strictly combinational MISO (Rule 19/20): do NOT register on posedge or negedge clk_fast
 // (clk28 targets osd/sd_card update mcu_*_din after byte_done, and negedge adds +5.842 ns).
 // Register pmod_io_dout separately so spi_io_dout (FANOUT=1) is not pulled toward V19 (pmod_companion_dout).
-assign spi_io_dout = !ss_high && (g0 || g1 || g2);
+assign spi_io_dout = !ss_high && (
+    (spi_target_is0 && bit_sys) ||
+    (spi_target_is1 && bit_hid) ||
+    (spi_target_is2 && bit_osd) ||
+    (spi_target_is3 && bit_sdc)
+);
 
 reg pmod_io_dout_r = 1'b0;
 always @(posedge clk_fast)

@@ -667,6 +667,8 @@ wire [29:0] ddr3_wr_byte_addr;
 wire [63:0] ddr3_wr_data;
 wire ddr3_wr_busy;
 wire ddr3_wr_done_pulse;
+wire ddr3_pll_lock;
+wire ddr3_init_calib_complete;
 `endif
 
 nanomig nanomig
@@ -772,6 +774,8 @@ nanomig nanomig
  .spr_ext_wr_cap(1'b1),
  .spr_ext_wr_busy(ddr3_wr_busy),
  .spr_ext_wr_done_pulse(ddr3_wr_done_pulse),
+ .spr_ext_wr_pll_lock(ddr3_pll_lock),
+ .spr_ext_wr_calib(ddr3_init_calib_complete),
  .spr_ext_wr_req(ddr3_wr_req),
  .spr_ext_wr_byte_addr(ddr3_wr_byte_addr),
  .spr_ext_wr_data(ddr3_wr_data),
@@ -1134,9 +1138,7 @@ reg [255:0] spr_burst_85 = 256'd0;
 assign spr_sd_addr = 23'd0;
 assign spr_sd_cs   = 1'b0;
 
-wire ddr3_init_calib_complete;
-wire ddr3_pll_lock;
-// ddr3_wr_busy / ddr3_wr_done_pulse / ddr3_ui_clk_out declared above nanomig instantiation
+// ddr3_init_calib_complete / ddr3_pll_lock / ddr3_wr_busy / ddr3_wr_done_pulse / ddr3_ui_clk_out declared above nanomig instantiation
 
 ddr3_sprite_subsystem u_ddr3_sub (
 	.clk_50m                  ( clk                      ),
@@ -2022,9 +2024,29 @@ wire diag_green_pwm = (diag_slot_cnt[15:11] == 5'd0);
 //   Rot   (leds[1]) : mcu_sdc_strobe (SD-Karte, Target 3) empfangen, noch kein OSD
 //   Gruen (leds[2]) : mcu_sys_strobe (sysctrl / amiga.xml, Target 0), noch kein SD/OSD
 //   AUS             : nicht einmal mcu_sys_strobe empfangen
+`ifdef SPR_USE_DDR3
+// Direkte DDR3-Status-Diagnose (streng exklusiv, kein OSD noetig):
+//   Blau  (leds[0]) : ddr3_init_calib_complete = 1 (DDR3 kalibriert & bereit!)
+//   Rot   (leds[1]) : ddr3_pll_lock = 1, calib = 0 (PLL lockt, Kalibrierung haengt)
+//   AUS             : ddr3_pll_lock = 0 (DDR3-PLL lockt gar nicht)
+(* syn_preserve = 1 *) reg ddr3_lock_s1 = 1'b0;
+reg ddr3_lock_28 = 1'b0;
+(* syn_preserve = 1 *) reg ddr3_calib_s1 = 1'b0;
+reg ddr3_calib_28 = 1'b0;
+always @(posedge clk_28m) begin
+    ddr3_lock_s1  <= ddr3_pll_lock;
+    ddr3_lock_28  <= ddr3_lock_s1;
+    ddr3_calib_s1 <= ddr3_init_calib_complete;
+    ddr3_calib_28 <= ddr3_calib_s1;
+end
+wire diag_blue_on   = ddr3_calib_28;
+wire diag_red_on    = ddr3_lock_28 && !ddr3_calib_28;
+wire diag_green_on  = 1'b0;
+`else
 wire diag_blue_on   = diag_osd_seen_28;
 wire diag_red_on    = !diag_osd_seen_28 && diag_sdc_seen_28;
 wire diag_green_on  = !diag_osd_seen_28 && !diag_sdc_seen_28 && diag_sys_seen_28 && diag_green_pwm;
+`endif
 
 // Tang Console 138K LED-Polaritaet (hardware-verifiziert):
 // leds[0] (G11/Blau) & leds[1] (U12/Rot): Active-HIGH (1 = AN, 0 = AUS)

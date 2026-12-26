@@ -63,6 +63,8 @@ module sprite_engine (
     input  wire        ext_wr_cap,
     input  wire        ext_wr_busy,
     input  wire        ext_wr_done_pulse,
+    input  wire        ext_wr_pll_lock,
+    input  wire        ext_wr_calib,
     output wire        ext_wr_req,
     output wire [29:0] ext_wr_byte_addr,
     output wire [63:0] ext_wr_data,
@@ -108,6 +110,8 @@ module sprite_engine (
     (* syn_preserve = 1 *) reg ul_ack_s1, ul_ack_s2;
     reg        ul_ack_s3;
     (* syn_preserve = 1 *) reg ul_busy_s1, ul_busy_s2;
+    (* syn_preserve = 1 *) reg ul_lock_s1, ul_lock_s2;
+    (* syn_preserve = 1 *) reg ul_calib_s1, ul_calib_s2;
     wire       ul_busy_comb = ul_busy_sys || ul_busy_s2;
     assign ext_wr_req       = (ul_wr_s2 != ul_wr_s3);
     assign ext_wr_byte_addr = ul_wr_addr_sys;
@@ -153,6 +157,10 @@ module sprite_engine (
             ul_ack_s3              <= 1'b0;
             ul_busy_s1             <= 1'b0;
             ul_busy_s2             <= 1'b0;
+            ul_lock_s1             <= 1'b0;
+            ul_lock_s2             <= 1'b0;
+            ul_calib_s1            <= 1'b0;
+            ul_calib_s2            <= 1'b0;
 `endif
         end else begin
             reg_wr_d   <= reg_wr_now;
@@ -164,6 +172,10 @@ module sprite_engine (
             ul_ack_s3  <= ul_ack_s2;
             ul_busy_s1 <= ext_wr_busy;
             ul_busy_s2 <= ul_busy_s1;
+            ul_lock_s1 <= ext_wr_pll_lock;
+            ul_lock_s2 <= ul_lock_s1;
+            ul_calib_s1 <= ext_wr_calib;
+            ul_calib_s2 <= ul_calib_s1;
             if (ul_ack_s2 != ul_ack_s3) begin
                 ul_busy_sys <= 1'b0;
                 ul_done_sys <= 1'b1;
@@ -295,7 +307,7 @@ module sprite_engine (
             4'd13: reg_rdata = {15'd0, cap_done};
 `ifdef SPR_USE_DDR3
             4'd14: reg_rdata = ul_addr[15:0];
-            4'd15: reg_rdata = {13'd0, ul_done_sys, ul_busy_comb, ext_wr_cap};
+            4'd15: reg_rdata = {11'd0, ul_calib_s2, ul_lock_s2, ul_done_sys, ul_busy_comb, ext_wr_cap};
 `endif
             default: reg_rdata = 16'h0000;
         endcase

@@ -94,12 +94,26 @@ module ddr3_sprite_subsystem (
         .enclk2   (pll_stop)
     );
 
+    // Hold DDR3 controller in reset until PLL has locked and stabilized (matches Sipeed test_proj)
+    reg [7:0] ddr3_rst_cnt = 8'h00;
+    reg       ddr3_rst_n_i = 1'b0;
+    always @(posedge clk_50m) begin
+        if (!rst_n || !pll_lock) begin
+            ddr3_rst_cnt <= 8'h00;
+            ddr3_rst_n_i <= 1'b0;
+        end else if (!ddr3_rst_cnt[7]) begin
+            ddr3_rst_cnt <= ddr3_rst_cnt + 8'd1;
+        end else begin
+            ddr3_rst_n_i <= 1'b1;
+        end
+    end
+
     DDR3_Memory_Interface_Top u_ddr3 (
         .clk                 (clk_50m),
         .pll_stop            (pll_stop),
         .memory_clk          (memory_clk),
         .pll_lock            (pll_lock),
-        .rst_n               (rst_n),
+        .rst_n               (ddr3_rst_n_i),
         .clk_out             (ui_clk),
         .ddr_rst             (ddr_rst),
         .init_calib_complete (ddr3_init_calib_complete),

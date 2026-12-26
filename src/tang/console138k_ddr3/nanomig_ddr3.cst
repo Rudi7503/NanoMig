@@ -20,20 +20,18 @@ IO_PORT "spi_dat" PULL_MODE=NONE DRIVE=OFF IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
 IO_LOC "spi_dir" U13; // TDO GPIO2 MISO 3K3 PD Board
 IO_PORT "spi_dir" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
 INS_LOC "mcu/spi_dir_d_s" R108C114;
-INS_LOC "mcu/n480_s0" R108C113;
-INS_LOC "mcu/n480_s1" R108C113;
-INS_LOC "mcu/n480_s2" R108C113;
-INS_LOC "mcu/n480_s3" R108C113;
-INS_LOC "mcu/n480_s4" R108C113;
-INS_LOC "mcu/n480_s5" R108C113;
-INS_LOC "mcu/bit_sdc_live_s56" R107C113;
-INS_LOC "mcu/bit_sdc_live_s57" R107C113;
-INS_LOC "mcu/bit_sdc_live_s58" R107C113;
-INS_LOC "mcu/bit_sdc_live_s59" R107C113;
-INS_LOC "mcu/bit_sdc_hold_s56" R108C112;
-INS_LOC "mcu/bit_sdc_hold_s57" R108C112;
-INS_LOC "mcu/bit_sdc_hold_s58" R108C112;
-INS_LOC "mcu/bit_sdc_hold_s59" R108C112;
+INS_LOC "mcu/n413_s0" R108C113;
+INS_LOC "mcu/n413_s1" R108C113;
+INS_LOC "mcu/n413_s2" R108C113;
+INS_LOC "mcu/n413_s4" R108C113;
+INS_LOC "mcu/bit_sdc_live_s16" R107C113;
+INS_LOC "mcu/bit_sdc_live_s17" R107C113;
+INS_LOC "mcu/bit_sdc_live_s18" R107C113;
+INS_LOC "mcu/bit_sdc_live_s19" R107C113;
+INS_LOC "mcu/bit_sdc_hold_s16" R108C112;
+INS_LOC "mcu/bit_sdc_hold_s17" R108C112;
+INS_LOC "mcu/bit_sdc_hold_s18" R108C112;
+INS_LOC "mcu/bit_sdc_hold_s19" R108C112;
 INS_LOC "mcu/bit_sys_s56" R107C114;
 INS_LOC "mcu/bit_sys_s57" R107C114;
 INS_LOC "mcu/bit_sys_s58" R107C114;
@@ -477,4 +475,7 @@ IO_LOC  "ddr_dqs[1]"    V9,V8;
 IO_PORT "ddr_dqs[1]"    IO_TYPE=SSTL15D PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
 IO_LOC  "ddr_dqs[0]"    Y3,AA3;
 IO_PORT "ddr_dqs[0]"    IO_TYPE=SSTL15D PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+
+// Pin DDR3 PLL to PLL_L[0] (matches Sipeed test_proj: BANK6_HCLK0 BANK7_HCLK0)
+INS_LOC "u_ddr3_sub/u_ddr3_pll/u_pll/PLL_inst" PLL_L[0];
 
