@@ -32,3 +32,16 @@ before the first write. Check F12 and floppy independently. Only upload
 when calibrated and idle, then verify readback. Stop on timeout. A pass
 requires actual data as well as a calibration indication. Record the build
 hash and timing report. Do not mix in the controller-only reset delay.
+
+## Optional, separate placement experiment
+
+The active constraints are unchanged. Compare the placed memory PLL, DLL
+and clock divider with the [Sipeed constraints](https://github.com/sipeed/TangMega-138K-example/blob/77e500376807c1e11e16f18d35b21f839b1cda6f/ddr_memory/ddr_memory_test_uart/src/ddr3_1v4_hs.cst#L161-L163).
+Skip this experiment if all sites already match. If they differ, first check
+the generated instance paths and make sure no site is occupied by the HDMI
+clock tree. Use a disposable build copy with the same RTL and options.
+Append the three directives from `src/tang/console138k_ddr3/sipeed_placement.cst.example`
+once to `src/tang/console138k_ddr3/nanomig_ddr3.cst` in that copy only.
+Verify that each directive resolves and compare actual locations, setup
+and hold results before testing. Reject ignored or conflicting constraints.
+Never replace the full board constraints with the example.
