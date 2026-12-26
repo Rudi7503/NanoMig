@@ -71,6 +71,7 @@ Python-Generator für die Datentabelle und das fertige Executable.
 
 | Pfad | Status | Zweck |
 |---|---|---|
+| `tests/ddr3_adapter/tb_ddr3_startup.sv` | aktiv, kein Ersatz, behalten | Prüft den DDR3-Startreset und die Upload-Freigabe im Modell. Aufruf in `tests/ddr3_adapter/STARTUP.md`. |
 | `sprite_ref_model.py` | aktiv | Python-Referenzmodell der Sprite-Engine, 120 Delta-Fälle. |
 | `sprite_timing_model.py` | aktiv | Zeitmodell für Zeilenbudget und Bursts. |
 | `generate_fixtures.py` | aktiv | Erzeugt die Fixtures v3/v4 (JSON). |

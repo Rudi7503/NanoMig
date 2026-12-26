@@ -81,6 +81,35 @@ module ddr3_sprite_subsystem (
     assign ddr3_pll_lock = pll_lock;
     assign ui_clk_out    = ui_clk;
 
+    // AA13 can be high from configuration onward. Give both memory IPs
+    // a defined power-on reset, even when there is no external reset edge.
+    // Asynchronous assertion, release on the free-running reference clock.
+    // The delay approximates the Sipeed key debounce interval. It is not
+    // DRAM RESET# timing. The controller handles that and sees real PLL lock.
+    (* syn_preserve = 1 *) reg [1:0] reset_sync = 2'b00;
+    always @(posedge clk_50m or negedge rst_n) begin
+        if (!rst_n)
+            reset_sync <= 2'b00;
+        else
+            reset_sync <= {reset_sync[0], 1'b1};
+    end
+
+    // Saturate after 65536 clocks. Never wait for PLL lock or a UI clock
+    // here: neither is required to be available while the PLL is in reset.
+    wire ref_reset_n = reset_sync[1];
+    reg [15:0] start_count = 16'd0;
+    reg ddr_start_n = 1'b0;
+    always @(posedge clk_50m or negedge ref_reset_n) begin
+        if (!ref_reset_n) begin
+            start_count <= 16'd0;
+            ddr_start_n <= 1'b0;
+        end else if (&start_count) begin
+            ddr_start_n <= 1'b1;
+        end else begin
+            start_count <= start_count + 16'd1;
+        end
+    end
+
     Gowin_PLL u_ddr3_pll (
         .lock     (pll_lock),
         .clkout0  (),
@@ -88,7 +117,7 @@ module ddr3_sprite_subsystem (
         .clkout2  (memory_clk),
         .clkin    (clk_50m),
         .init_clk (clk_50m),
-        .reset    (!rst_n),
+        .reset    (!ddr_start_n),
         .enclk0   (1'b1),
         .enclk1   (1'b1),
         .enclk2   (pll_stop)
@@ -99,7 +128,7 @@ module ddr3_sprite_subsystem (
         .pll_stop            (pll_stop),
         .memory_clk          (memory_clk),
         .pll_lock            (pll_lock),
-        .rst_n               (rst_n),
+        .rst_n               (ddr_start_n),
         .clk_out             (ui_clk),
         .ddr_rst             (ddr_rst),
         .init_calib_complete (ddr3_init_calib_complete),
