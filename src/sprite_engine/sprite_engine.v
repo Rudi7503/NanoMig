@@ -105,6 +105,7 @@ module sprite_engine (
     reg        ul_busy_sys;
     reg        ul_done_sys;
     reg        ul_ack_tgl_render;
+    reg        ul_wr_pending;
     (* syn_preserve = 1 *) reg ul_wr_s1, ul_wr_s2;
     reg        ul_wr_s3;
     (* syn_preserve = 1 *) reg ul_ack_s1, ul_ack_s2;
@@ -113,7 +114,7 @@ module sprite_engine (
     (* syn_preserve = 1 *) reg ul_lock_s1, ul_lock_s2;
     (* syn_preserve = 1 *) reg ul_calib_s1, ul_calib_s2;
     wire       ul_busy_comb = ul_busy_sys || ul_busy_s2;
-    assign ext_wr_req       = (ul_wr_s2 != ul_wr_s3);
+    assign ext_wr_req       = ul_wr_pending;
     assign ext_wr_byte_addr = ul_wr_addr_sys;
     assign ext_wr_data      = ul_wr_data_sys;
 `endif
@@ -250,6 +251,7 @@ module sprite_engine (
             ul_wr_s1          <= 1'b0;
             ul_wr_s2          <= 1'b0;
             ul_wr_s3          <= 1'b0;
+            ul_wr_pending     <= 1'b0;
             ul_ack_tgl_render <= 1'b0;
 `endif
         end else begin
@@ -269,8 +271,12 @@ module sprite_engine (
             ul_wr_s1      <= ul_wr_tgl_sys;
             ul_wr_s2      <= ul_wr_s1;
             ul_wr_s3      <= ul_wr_s2;
-            if (ext_wr_done_pulse)
+            if (ext_wr_done_pulse) begin
+                ul_wr_pending     <= 1'b0;
                 ul_ack_tgl_render <= ~ul_ack_tgl_render;
+            end else if (ul_wr_s2 != ul_wr_s3) begin
+                ul_wr_pending     <= 1'b1;
+            end
 `endif
         end
     end

@@ -350,19 +350,19 @@ PrintHex16:
 ; -----------------------------------------------------------------------------
     EVEN
 DescList:
-    DC.W    80,20
+    DC.W    80,88
     DC.L    SPR0_ADDR
     DC.W    48,$0807,$0AFF,$0000
 
-    DC.W    80,92
+    DC.W    80,160
     DC.L    SPR1_ADDR
     DC.W    48,$0807,$0AFF,$0000
 
-    DC.W    80,164
+    DC.W    80,232
     DC.L    SPR2_ADDR
     DC.W    48,$0807,$0AFF,$0000
 
-    DC.W    80,236
+    DC.W    80,304
     DC.L    SPR3_ADDR
     DC.W    48,$0807,$0AFF,$0000
 
