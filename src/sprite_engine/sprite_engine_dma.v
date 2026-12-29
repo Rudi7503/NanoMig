@@ -181,7 +181,12 @@ module sprite_engine_dma (
     reg [8:0]  pl_fetch_rem;
     reg [8:0]  pl_words_streamed;
     reg        pl_burst_active;
+`ifdef SPR_USE_DDR3
+    reg [2:0]  pl_burst_rem;
+    reg        avm_burst8_r;
+`else
     reg [1:0]  pl_burst_rem;
+`endif
     reg        pl_rd_stage;
 
     reg [63:0] pl_bram_dout;
@@ -356,7 +361,11 @@ module sprite_engine_dma (
                                    (d_width_b != 8'd0) &&
                                    (small_words_calc <= 16'd128);
 
+`ifdef SPR_USE_DDR3
+    assign avm_burstcount = avm_burst8_r ? 4'd8 : 4'd4;
+`else
     assign avm_burstcount = 4'd4;
+`endif
 
     integer idx_k;
 
@@ -426,7 +435,12 @@ module sprite_engine_dma (
             pl_fetch_rem           <= 9'd0;
             pl_words_streamed      <= 9'd0;
             pl_burst_active        <= 1'b0;
+`ifdef SPR_USE_DDR3
+            pl_burst_rem           <= 3'd0;
+            avm_burst8_r           <= 1'b0;
+`else
             pl_burst_rem           <= 2'd0;
+`endif
             pl_rd_stage            <= 1'b0;
 
             pat_tag_valid          <= 16'd0;
@@ -796,7 +810,12 @@ module sprite_engine_dma (
                             pl_fetch_rem      <= line_words;
                             pl_words_streamed <= 9'd0;
                             pl_burst_active   <= 1'b0;
+`ifdef SPR_USE_DDR3
+                            pl_burst_rem      <= 3'd0;
+                            avm_burst8_r      <= 1'b0;
+`else
                             pl_burst_rem      <= 2'd0;
+`endif
                             pl_rd_stage       <= 1'b0;
                             state             <= S_PL_STREAM;
                         end
@@ -1091,13 +1110,20 @@ module sprite_engine_dma (
                                 sprite_active <= 1'b0;
                                 scan_rd_idx   <= scan_rd_next;
                                 state         <= desc_pref_valid ? S_PREF_LOAD : S_SCAN_CHECK;
-                            end else if ((pl_fetch_rem != 9'd0) && (pl_count <= 10'd508)) begin
+                            end else if ((pl_fetch_rem != 9'd0) && (pl_count <= 10'd504)) begin
                                 avm_address <= cur_line_data_addr + {20'd0, pl_words_fetched, 3'b000};
+`ifdef SPR_USE_DDR3
+                                avm_burst8_r <= (pl_fetch_rem >= 9'd8) && (cur_line_data_addr[4:3] == 2'b00);
+`endif
                                 avm_read    <= 1'b1;
                                 if (avm_read && !avm_waitrequest) begin
                                     avm_read        <= 1'b0;
                                     pl_burst_active <= 1'b1;
+`ifdef SPR_USE_DDR3
+                                    pl_burst_rem    <= avm_burst8_r ? 3'd7 : 3'd3;
+`else
                                     pl_burst_rem    <= 2'd3;
+`endif
                                 end
                             end
                         end else if (avm_readdatavalid) begin
@@ -1106,10 +1132,18 @@ module sprite_engine_dma (
                                 pl_words_fetched <= pl_words_fetched + 9'd1;
                                 pl_fetch_rem     <= pl_fetch_rem - 9'd1;
                             end
+`ifdef SPR_USE_DDR3
+                            if (pl_burst_rem == 3'd0) begin
+                                pl_burst_active <= 1'b0;
+                                avm_burst8_r    <= 1'b0;
+                            end else
+                                pl_burst_rem <= pl_burst_rem - 3'd1;
+`else
                             if (pl_burst_rem == 2'd0)
                                 pl_burst_active <= 1'b0;
                             else
                                 pl_burst_rem <= pl_burst_rem - 2'd1;
+`endif
                         end
 
                         // Consumer: Launch sprite once previous pipeline is idle, then stream Preload-FIFO

@@ -320,10 +320,12 @@ module sprite_engine (
     end
 
     // ----------------------------------------------------------------
-    // Submodule 1: Dedicated Banked Sprite Palette (256 x 24)
+    // Submodule 1: Dedicated Banked Sprite Palette (4 x 256 x 24)
     // ----------------------------------------------------------------
     wire [7:0]  dec_pal_addr;
     wire [23:0] dec_pal_data;
+    wire [7:0]  dec_pal_addr1, dec_pal_addr2, dec_pal_addr3;
+    wire [23:0] dec_pal_data1, dec_pal_data2, dec_pal_data3;
     wire [23:0] pal_qa;
 
     sprite_engine_palette u_palette (
@@ -335,7 +337,13 @@ module sprite_engine (
 
         .clk_b   (clk_render),
         .addr_b  (dec_pal_addr),
-        .q_b     (dec_pal_data)
+        .q_b     (dec_pal_data),
+        .addr_b1 (dec_pal_addr1),
+        .q_b1    (dec_pal_data1),
+        .addr_b2 (dec_pal_addr2),
+        .q_b2    (dec_pal_data2),
+        .addr_b3 (dec_pal_addr3),
+        .q_b3    (dec_pal_data3)
     );
 
     // ----------------------------------------------------------------
@@ -362,7 +370,7 @@ module sprite_engine (
     reg         rmw_s3_valid;
     reg         blend_reg_we;
     wire        rmw_busy      = rmw_s1_valid || rmw_s2_valid || rmw_s3_valid || blend_reg_we;
-    wire        pipeline_idle = (fifo_count == 3'd0) && !s0_valid && !dec_in_valid && !dec_out_valid && !scale_busy;
+    wire        pipeline_idle = (fifo_count == 3'd0) && !s0_valid && !dec_in_valid && !dec_out_valid && !scale_busy && !q1_valid && !q2_valid;
     reg         pipeline_idle_r;
     always @(posedge clk_render or negedge rst_n) begin
         if (!rst_n)              pipeline_idle_r <= 1'b1;
@@ -601,9 +609,22 @@ module sprite_engine (
     // DMA flow control: leave 1-word headroom for registered stream_valid in flight
     assign stream_ack = (fifo_count < 3'd3) || spr_start_line;
 
+    reg        fast_clut8_quad;
+    reg [11:0] q0_x;
+    reg        q1_valid;
+    reg        q1_in_bounds;
+    reg [10:0] q1_x;
+    reg [3:0]  q1_opaque;
+    reg        q2_valid;
+    reg [10:0] q2_x;
+    reg [7:0]  q2_prio;
+    reg [3:0]  q2_we_mask;
+    reg [23:0] q2_rgb0, q2_rgb1, q2_rgb2, q2_rgb3;
+
     wire fifo_push   = stream_valid;
     wire fifo_pop    = (word_px_rem == 7'd0) && (fifo_count > 3'd0);
-    wire shift_pixel = (word_px_rem > 7'd0) && scale_src_ack;
+    wire q0_fire     = fast_clut8_quad && (word_px_rem != 7'd0);
+    wire shift_pixel = !fast_clut8_quad && (word_px_rem > 7'd0) && scale_src_ack;
 
     wire [63:0] shreg_ham = (line_ham_alpha == 2'd1) ? (shreg_data << 2) :
                             (line_ham_alpha == 2'd2) ? (shreg_data << 3) :
@@ -627,8 +648,11 @@ module sprite_engine (
         endcase
     end
 
-    // Stage 0 Palette Read (1-cycle BRAM latency aligns with s0_valid -> Stage 1 HAM25)
-    assign dec_pal_addr = raw_code_comb[7:0];
+    // Stage 0 Palette Read (1-cycle BRAM latency aligns with s0_valid -> Stage 1 HAM25 / Q0 -> Q1)
+    assign dec_pal_addr  = fast_clut8_quad ? shreg_data[63:56] : raw_code_comb[7:0];
+    assign dec_pal_addr1 = shreg_data[55:48];
+    assign dec_pal_addr2 = shreg_data[47:40];
+    assign dec_pal_addr3 = shreg_data[39:32];
 
     always @(posedge clk_render or negedge rst_n) begin
         if (!rst_n) begin
@@ -660,6 +684,20 @@ module sprite_engine (
             line_is_clut        <= 1'b1;
             line_is_rgb565      <= 1'b0;
             line_is_argb32      <= 1'b0;
+            fast_clut8_quad     <= 1'b0;
+            q0_x                <= 12'd0;
+            q1_valid            <= 1'b0;
+            q1_in_bounds        <= 1'b0;
+            q1_x                <= 11'd0;
+            q1_opaque           <= 4'd0;
+            q2_valid            <= 1'b0;
+            q2_x                <= 11'd0;
+            q2_prio             <= 8'd0;
+            q2_we_mask          <= 4'd0;
+            q2_rgb0             <= 24'd0;
+            q2_rgb1             <= 24'd0;
+            q2_rgb2             <= 24'd0;
+            q2_rgb3             <= 24'd0;
         end else if (spr_start_line) begin
             fifo_wr_ptr   <= 2'd0;
             fifo_rd_ptr   <= 2'd0;
@@ -689,9 +727,37 @@ module sprite_engine (
             line_is_clut        <= (spr_fmt[5:3] == 3'b000);
             line_is_rgb565      <= (spr_fmt == 6'd8);
             line_is_argb32      <= (spr_fmt == 6'd9);
+            fast_clut8_quad     <= (spr_fmt == 6'd7) && (spr_x_scale == 12'd64) && !spr_h_flip &&
+                                   ((spr_blend_mode == 2'b00) || ((spr_blend_mode == 2'b11) && (spr_alpha == 8'hFF))) &&
+                                   (spr_x[15:11] == 5'd0) && (spr_x[1:0] == 2'b00) && (spr_w_px[1:0] == 2'b00);
+            q0_x                <= {1'b0, spr_x[10:0]};
+            q1_valid            <= 1'b0;
+            q1_in_bounds        <= 1'b0;
+            q1_x                <= 11'd0;
+            q1_opaque           <= 4'd0;
+            q2_valid            <= 1'b0;
+            q2_we_mask          <= 4'd0;
         end else begin
             s0_valid     <= 1'b0;
             dec_in_valid <= 1'b0;
+            q1_valid     <= 1'b0;
+            q2_valid     <= q1_valid;
+            if (q1_valid) begin
+                q2_x       <= q1_x;
+                q2_prio    <= spr_prio;
+                q2_rgb0    <= dec_pal_data;
+                q2_rgb1    <= dec_pal_data1;
+                q2_rgb2    <= dec_pal_data2;
+                q2_rgb3    <= dec_pal_data3;
+                q2_we_mask <= {
+                    q1_in_bounds && q1_opaque[3] && ((eff_old_prio_b3 == 8'h00) || (spr_prio >= eff_old_prio_b3)),
+                    q1_in_bounds && q1_opaque[2] && ((eff_old_prio_b2 == 8'h00) || (spr_prio >= eff_old_prio_b2)),
+                    q1_in_bounds && q1_opaque[1] && ((eff_old_prio_b1 == 8'h00) || (spr_prio >= eff_old_prio_b1)),
+                    q1_in_bounds && q1_opaque[0] && ((eff_old_prio_b0 == 8'h00) || (spr_prio >= eff_old_prio_b0))
+                };
+            end else begin
+                q2_we_mask <= 4'd0;
+            end
 
             // FIFO write
             if (fifo_push) begin
@@ -714,6 +780,19 @@ module sprite_engine (
                 cur_bw_r    <= line_first_bw;
                 cur_shift_r <= line_first_shift;
                 fifo_rd_ptr <= fifo_rd_ptr + 2'd1;
+            end else if (q0_fire) begin
+                q1_valid     <= 1'b1;
+                q1_in_bounds <= !q0_x[11];
+                q1_x         <= q0_x[10:0];
+                q1_opaque    <= {
+                    (shreg_data[39:32] != 8'd0),
+                    (shreg_data[47:40] != 8'd0),
+                    (shreg_data[55:48] != 8'd0),
+                    (shreg_data[63:56] != 8'd0)
+                };
+                shreg_data   <= shreg_data << 32;
+                word_px_rem  <= word_px_rem - 7'd4;
+                q0_x         <= q0_x + 12'd4;
             end else if (shift_pixel) begin
                 s0_raw_code   <= raw_code_comb;
                 s0_bw         <= cur_bw_r;
@@ -1286,15 +1365,19 @@ module sprite_engine (
         .line_swap_pulse (line_swap_pulse),
         .clip_xmax       (clip_xmax),
 
-        .wr_en           (render_wr_en),
-        .wr_pair         (blend_reg_pair),
-        .wr_quad         (blend_reg_quad),
-        .wr_we_mask      (blend_reg_we_mask),
-        .wr_x            (is_blend ? blend_reg_x    : scale_dst_x),
-        .wr_prio         (is_blend ? blend_reg_prio : spr_prio),
-        .wr_rgb          (is_blend ? blend_reg_rgb  : {scale_dst_r, scale_dst_g, scale_dst_b}),
+        .wr_en           (fast_clut8_quad ? (q2_valid && (q2_we_mask != 4'b0000)) : render_wr_en),
+        .wr_pair         (fast_clut8_quad ? 1'b0                                   : blend_reg_pair),
+        .wr_quad         (fast_clut8_quad ? 1'b1                                   : blend_reg_quad),
+        .wr_we_mask      (fast_clut8_quad ? (q2_valid ? q2_we_mask : 4'b0000)      : blend_reg_we_mask),
+        .wr_x            (fast_clut8_quad ? q2_x                                   : (is_blend ? blend_reg_x    : scale_dst_x)),
+        .wr_prio         (fast_clut8_quad ? q2_prio                                : (is_blend ? blend_reg_prio : spr_prio)),
+        .wr_rgb          (fast_clut8_quad ? q2_rgb0                                : (is_blend ? blend_reg_rgb  : {scale_dst_r, scale_dst_g, scale_dst_b})),
+        .wr_distinct_rgb (fast_clut8_quad),
+        .wr_rgb_b1       (q2_rgb1),
+        .wr_rgb_b2       (q2_rgb2),
+        .wr_rgb_b3       (q2_rgb3),
 
-        .rd_render_x     (scale_dst_x),
+        .rd_render_x     (fast_clut8_quad ? q0_x[10:0] : scale_dst_x),
         .eff_old_prio    (eff_old_prio),
         .eff_old_prio_b0 (eff_old_prio_b0),
         .eff_old_prio_b1 (eff_old_prio_b1),

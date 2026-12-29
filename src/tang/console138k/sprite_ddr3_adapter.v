@@ -79,6 +79,9 @@ module sprite_ddr3_adapter #(
     reg         wr_req_lock;
     reg         req_tgl_c;
     reg         req_is_wr_c;
+    reg         req_is_b8_c;      // 1 = overlapped 8x64b (64B) burst re-using single resp_data_ui
+    reg         b8_phase_c;       // 0 = delivering blk0, 1 = delivering blk1
+    reg         del_done_tgl_c;   // toggles when blk0 finishes delivering in S_RD_DEL
     reg [29:0]  req_byte_addr_c;  // 32-byte aligned base for reads, 8-byte for writes
     reg [1:0]   req_word_off_c;   // avm_address[4:3]: 0,1,2,3 (+0/+8/+16/+24)
     reg         req_unaligned_c;  // 1 when req_word_off_c != 0 (needs 2x 256-bit reads)
@@ -109,6 +112,9 @@ module sprite_ddr3_adapter #(
             wr_req_lock       <= 1'b0;
             req_tgl_c         <= 1'b0;
             req_is_wr_c       <= 1'b0;
+            req_is_b8_c       <= 1'b0;
+            b8_phase_c        <= 1'b0;
+            del_done_tgl_c    <= 1'b0;
             req_byte_addr_c   <= 30'd0;
             req_word_off_c    <= 2'd0;
             req_unaligned_c   <= 1'b0;
@@ -148,6 +154,8 @@ module sprite_ddr3_adapter #(
                         state           <= S_WR_WAIT;
                     end else if (avm_read && !avm_waitrequest) begin
                         req_is_wr_c     <= 1'b0;
+                        req_is_b8_c     <= (avm_burstcount == 4'd8) && (rd_offset_bytes[4:3] == 2'b00);
+                        b8_phase_c      <= 1'b0;
                         req_byte_addr_c <= {rd_offset_bytes[29:5], 5'b00000};
                         req_word_off_c  <= rd_offset_bytes[4:3];
                         req_unaligned_c <= (rd_offset_bytes[4:3] != 2'b00);
@@ -172,7 +180,13 @@ module sprite_ddr3_adapter #(
                         2'd3: avm_readdata <= resp_data_ui[255:192];
                     endcase
                     if (del_beat == 2'd3) begin
-                        state <= S_IDLE;
+                        if (req_is_b8_c && !b8_phase_c) begin
+                            b8_phase_c     <= 1'b1;
+                            del_done_tgl_c <= ~del_done_tgl_c; // release resp_data_ui for blk1
+                            state          <= S_RD_WAIT;
+                        end else begin
+                            state <= S_IDLE;
+                        end
                     end else begin
                         del_beat <= del_beat + 2'd1;
                     end
@@ -200,10 +214,15 @@ module sprite_ddr3_adapter #(
     localparam U_RD_W0  = 3'd3;
     localparam U_RD_C1  = 3'd4;
     localparam U_RD_W1  = 3'd5;
+    localparam U_B8_W1  = 3'd6;
 
     (* syn_preserve = 1 *) reg req_s1, req_s2;
     reg req_s3;
     wire req_edge_ui = (req_s2 != req_s3);
+    (* syn_preserve = 1 *) reg dd_s1, dd_s2;
+    reg dd_s3;
+    reg dd_seen;
+    reg b8_got_data;
 
     reg [2:0]   u_state;
     reg [255:0] rd_blk0;
@@ -253,6 +272,11 @@ module sprite_ddr3_adapter #(
             req_s1            <= 1'b0;
             req_s2            <= 1'b0;
             req_s3            <= 1'b0;
+            dd_s1             <= 1'b0;
+            dd_s2             <= 1'b0;
+            dd_s3             <= 1'b0;
+            dd_seen           <= 1'b0;
+            b8_got_data       <= 1'b0;
             u_state           <= U_IDLE;
             ack_tgl_ui        <= 1'b0;
             resp_data_ui      <= 256'd0;
@@ -274,6 +298,9 @@ module sprite_ddr3_adapter #(
             req_s1 <= req_tgl_c;
             req_s2 <= req_s1;
             req_s3 <= req_s2;
+            dd_s1  <= del_done_tgl_c;
+            dd_s2  <= dd_s1;
+            dd_s3  <= dd_s2;
 
             case (u_state)
                 U_IDLE: begin
@@ -335,7 +362,17 @@ module sprite_ddr3_adapter #(
 
                 U_RD_W0: begin
                     if (ddr3_rd_data_valid) begin
-                        if (!u_unaligned) begin
+                        if (req_is_b8_c) begin
+                            // Deliver blk0 while overlapping READ of blk1 (+32B)!
+                            resp_data_ui <= ddr3_rd_data;
+                            ack_tgl_ui   <= ~ack_tgl_ui;
+                            dd_seen      <= 1'b0;
+                            b8_got_data  <= 1'b0;
+                            ddr3_cmd     <= 3'b001;
+                            ddr3_addr    <= byte_to_ddr_addr(next_block_addr(u_base_byte));
+                            ddr3_cmd_en  <= 1'b1;
+                            u_state      <= U_B8_W1;
+                        end else if (!u_unaligned) begin
                             resp_data_ui <= ddr3_rd_data;
                             ack_tgl_ui   <= ~ack_tgl_ui;
                             u_state      <= U_IDLE;
@@ -346,6 +383,23 @@ module sprite_ddr3_adapter #(
                             ddr3_cmd_en <= 1'b1;
                             u_state     <= U_RD_C1;
                         end
+                    end
+                end
+
+                U_B8_W1: begin
+                    if (cmd_fire_ui)
+                        ddr3_cmd_en <= 1'b0;
+                    if (dd_s2 != dd_s3)
+                        dd_seen <= 1'b1;
+                    if (ddr3_rd_data_valid) begin
+                        rd_blk0     <= ddr3_rd_data;
+                        b8_got_data <= 1'b1;
+                    end
+                    // Wait until BOTH blk1 data arrived AND clk_render finished blk0!
+                    if ((dd_seen || (dd_s2 != dd_s3)) && (b8_got_data || ddr3_rd_data_valid)) begin
+                        resp_data_ui <= b8_got_data ? rd_blk0 : ddr3_rd_data;
+                        ack_tgl_ui   <= ~ack_tgl_ui;
+                        u_state      <= U_IDLE;
                     end
                 end
 

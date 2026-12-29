@@ -32,6 +32,10 @@ module sprite_engine_linebuf (
     input  wire [10:0] wr_x,
     input  wire [7:0]  wr_prio,
     input  wire [23:0] wr_rgb,
+    input  wire        wr_distinct_rgb,   // 1 = use wr_rgb (b0) and wr_rgb_b1..b3 per bank
+    input  wire [23:0] wr_rgb_b1,
+    input  wire [23:0] wr_rgb_b2,
+    input  wire [23:0] wr_rgb_b3,
 
     // Read-Modify-Write read for Alpha-Blender & Priority Check
     input  wire [10:0] rd_render_x,
@@ -146,25 +150,36 @@ module sprite_engine_linebuf (
     reg [3:0]  last_wr_valid;
     reg [8:0]  last_wr_x_hi;
     reg [7:0]  last_wr_prio;
-    reg [23:0] last_wr_rgb;
+    reg [23:0] last_wr_rgb_b0, last_wr_rgb_b1, last_wr_rgb_b2, last_wr_rgb_b3;
     reg [10:0] rd_render_x_d1;
+
+    wire [23:0] wr_rgb_eff_b0 = wr_rgb;
+    wire [23:0] wr_rgb_eff_b1 = wr_distinct_rgb ? wr_rgb_b1 : wr_rgb;
+    wire [23:0] wr_rgb_eff_b2 = wr_distinct_rgb ? wr_rgb_b2 : wr_rgb;
+    wire [23:0] wr_rgb_eff_b3 = wr_distinct_rgb ? wr_rgb_b3 : wr_rgb;
 
     always @(posedge clk_render or negedge rst_n) begin
         if (!rst_n) begin
             last_wr_valid  <= 4'b0000;
             last_wr_x_hi   <= 9'd0;
             last_wr_prio   <= 8'h00;
-            last_wr_rgb    <= 24'h000000;
+            last_wr_rgb_b0 <= 24'h000000;
+            last_wr_rgb_b1 <= 24'h000000;
+            last_wr_rgb_b2 <= 24'h000000;
+            last_wr_rgb_b3 <= 24'h000000;
             rd_render_x_d1 <= 11'd0;
         end else begin
             rd_render_x_d1 <= rd_render_x;
             if (swap_edge_85) begin
                 last_wr_valid <= 4'b0000;
             end else if (wr_we_b0_now || wr_we_b1_now || wr_we_b2_now || wr_we_b3_now) begin
-                last_wr_valid <= {wr_we_b3_now, wr_we_b2_now, wr_we_b1_now, wr_we_b0_now};
-                last_wr_x_hi  <= wr_x[10:2];
-                last_wr_prio  <= wr_prio;
-                last_wr_rgb   <= wr_rgb;
+                last_wr_valid  <= {wr_we_b3_now, wr_we_b2_now, wr_we_b1_now, wr_we_b0_now};
+                last_wr_x_hi   <= wr_x[10:2];
+                last_wr_prio   <= wr_prio;
+                last_wr_rgb_b0 <= wr_rgb_eff_b0;
+                last_wr_rgb_b1 <= wr_rgb_eff_b1;
+                last_wr_rgb_b2 <= wr_rgb_eff_b2;
+                last_wr_rgb_b3 <= wr_rgb_eff_b3;
             end
         end
     end
@@ -208,10 +223,10 @@ module sprite_engine_linebuf (
     assign eff_old_prio_b2 = wr_m2 ? wr_prio : (lw_m2 ? last_wr_prio : ram_r_b2_q[31:24]);
     assign eff_old_prio_b3 = wr_m3 ? wr_prio : (lw_m3 ? last_wr_prio : ram_r_b3_q[31:24]);
 
-    wire [23:0] eff_old_rgb_b0 = wr_m0 ? wr_rgb : (lw_m0 ? last_wr_rgb : ram_r_b0_q[23:0]);
-    wire [23:0] eff_old_rgb_b1 = wr_m1 ? wr_rgb : (lw_m1 ? last_wr_rgb : ram_r_b1_q[23:0]);
-    wire [23:0] eff_old_rgb_b2 = wr_m2 ? wr_rgb : (lw_m2 ? last_wr_rgb : ram_r_b2_q[23:0]);
-    wire [23:0] eff_old_rgb_b3 = wr_m3 ? wr_rgb : (lw_m3 ? last_wr_rgb : ram_r_b3_q[23:0]);
+    wire [23:0] eff_old_rgb_b0 = wr_m0 ? wr_rgb_eff_b0 : (lw_m0 ? last_wr_rgb_b0 : ram_r_b0_q[23:0]);
+    wire [23:0] eff_old_rgb_b1 = wr_m1 ? wr_rgb_eff_b1 : (lw_m1 ? last_wr_rgb_b1 : ram_r_b1_q[23:0]);
+    wire [23:0] eff_old_rgb_b2 = wr_m2 ? wr_rgb_eff_b2 : (lw_m2 ? last_wr_rgb_b2 : ram_r_b2_q[23:0]);
+    wire [23:0] eff_old_rgb_b3 = wr_m3 ? wr_rgb_eff_b3 : (lw_m3 ? last_wr_rgb_b3 : ram_r_b3_q[23:0]);
 
     assign eff_old_prio = (rd_render_x_d1[1:0] == 2'd0) ? eff_old_prio_b0 :
                           (rd_render_x_d1[1:0] == 2'd1) ? eff_old_prio_b1 :
@@ -267,7 +282,10 @@ module sprite_engine_linebuf (
     // Dual-Port RAMs: 8 x (512 x 32) Quad-Bank Ping-Pong
     // Total bits identical to 2 x (2048 x 32) -> 0 extra BSRAMs!
     // ----------------------------------------------------------------
-    wire [31:0] render_d = {wr_prio, wr_rgb};
+    wire [31:0] render_d_b0 = {wr_prio, wr_rgb_eff_b0};
+    wire [31:0] render_d_b1 = {wr_prio, wr_rgb_eff_b1};
+    wire [31:0] render_d_b2 = {wr_prio, wr_rgb_eff_b2};
+    wire [31:0] render_d_b3 = {wr_prio, wr_rgb_eff_b3};
 
     wire       ram0_b0_we_a = (buf_sel == 1'b0) && wr_we_b0_now;
     wire       ram0_b1_we_a = (buf_sel == 1'b0) && wr_we_b1_now;
@@ -290,36 +308,36 @@ module sprite_engine_linebuf (
     wire [8:0] ram1_pb_addr = init_clearing ? init_col : ((buf_sel == 1'b1) ? rd_render_x[10:2] : prefetch_col[10:2]);
 
     sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram0_b0 (
-        .clk_a(clk_render), .we_a(ram0_b0_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram0_b0_qa),
+        .clk_a(clk_render), .we_a(ram0_b0_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d_b0), .q_a(ram0_b0_qa),
         .clk_b(clk_render), .we_b(ram0_b0_we_b), .addr_b(ram0_pb_addr), .data_b(32'h00000000), .q_b(ram0_b0_q)
     );
     sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram0_b1 (
-        .clk_a(clk_render), .we_a(ram0_b1_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram0_b1_qa),
+        .clk_a(clk_render), .we_a(ram0_b1_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d_b1), .q_a(ram0_b1_qa),
         .clk_b(clk_render), .we_b(ram0_b1_we_b), .addr_b(ram0_pb_addr), .data_b(32'h00000000), .q_b(ram0_b1_q)
     );
     sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram0_b2 (
-        .clk_a(clk_render), .we_a(ram0_b2_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram0_b2_qa),
+        .clk_a(clk_render), .we_a(ram0_b2_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d_b2), .q_a(ram0_b2_qa),
         .clk_b(clk_render), .we_b(ram0_b2_we_b), .addr_b(ram0_pb_addr), .data_b(32'h00000000), .q_b(ram0_b2_q)
     );
     sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram0_b3 (
-        .clk_a(clk_render), .we_a(ram0_b3_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram0_b3_qa),
+        .clk_a(clk_render), .we_a(ram0_b3_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d_b3), .q_a(ram0_b3_qa),
         .clk_b(clk_render), .we_b(ram0_b3_we_b), .addr_b(ram0_pb_addr), .data_b(32'h00000000), .q_b(ram0_b3_q)
     );
 
     sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram1_b0 (
-        .clk_a(clk_render), .we_a(ram1_b0_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram1_b0_qa),
+        .clk_a(clk_render), .we_a(ram1_b0_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d_b0), .q_a(ram1_b0_qa),
         .clk_b(clk_render), .we_b(ram1_b0_we_b), .addr_b(ram1_pb_addr), .data_b(32'h00000000), .q_b(ram1_b0_q)
     );
     sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram1_b1 (
-        .clk_a(clk_render), .we_a(ram1_b1_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram1_b1_qa),
+        .clk_a(clk_render), .we_a(ram1_b1_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d_b1), .q_a(ram1_b1_qa),
         .clk_b(clk_render), .we_b(ram1_b1_we_b), .addr_b(ram1_pb_addr), .data_b(32'h00000000), .q_b(ram1_b1_q)
     );
     sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram1_b2 (
-        .clk_a(clk_render), .we_a(ram1_b2_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram1_b2_qa),
+        .clk_a(clk_render), .we_a(ram1_b2_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d_b2), .q_a(ram1_b2_qa),
         .clk_b(clk_render), .we_b(ram1_b2_we_b), .addr_b(ram1_pb_addr), .data_b(32'h00000000), .q_b(ram1_b2_q)
     );
     sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram1_b3 (
-        .clk_a(clk_render), .we_a(ram1_b3_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d),   .q_a(ram1_b3_qa),
+        .clk_a(clk_render), .we_a(ram1_b3_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d_b3), .q_a(ram1_b3_qa),
         .clk_b(clk_render), .we_b(ram1_b3_we_b), .addr_b(ram1_pb_addr), .data_b(32'h00000000), .q_b(ram1_b3_q)
     );
 
