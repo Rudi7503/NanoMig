@@ -675,7 +675,7 @@ nanomig nanomig
 (
  .clk_sys(clk_28m),
 `ifdef SPR_USE_DDR3
- .clk_spr_render(clk_85m), // Keep synchronous clk_85m (async 100MHz ui_clk caused Kick 3.1 red screen)
+ .clk_spr_render(clk_85m), // Keep synchronous clk_85m (100MHz ui_clk hit Gowin PR0004 PRIMARY clock overlap)
 `else
  .clk_spr_render(clk_85m),
 `endif
@@ -1972,14 +1972,25 @@ end
 
 // BL616 / Keyboard / SPI LED-Diagnose (je ~200 ms Pulsverlaengerung @ 28 MHz)
 reg diag_cmd0_seen_85 = 1'b0;
+reg diag_cmd8_seen_85 = 1'b0;
+reg diag_cmd4_seen_85 = 1'b0;
 always @(posedge clk_85m) begin
-    if (!pll_lock)
+    if (!pll_lock) begin
         diag_cmd0_seen_85 <= 1'b0;
-    else if (mcu_sys_strobe && mcu_start_fast && (mcu_data_out_fast == 8'h00))
-        diag_cmd0_seen_85 <= 1'b1;
+        diag_cmd8_seen_85 <= 1'b0;
+        diag_cmd4_seen_85 <= 1'b0;
+    end else if (mcu_sys_strobe && mcu_start_fast) begin
+        if (mcu_data_out_fast == 8'h00) diag_cmd0_seen_85 <= 1'b1;
+        if (mcu_data_out_fast == 8'h08) diag_cmd8_seen_85 <= 1'b1;
+        if (mcu_data_out_fast == 8'h04) diag_cmd4_seen_85 <= 1'b1;
+    end
 end
 (* syn_preserve = 1 *) reg diag_cmd0_seen_s1 = 1'b0;
 reg diag_cmd0_seen_28 = 1'b0;
+(* syn_preserve = 1 *) reg diag_cmd8_seen_s1 = 1'b0;
+reg diag_cmd8_seen_28 = 1'b0;
+(* syn_preserve = 1 *) reg diag_cmd4_seen_s1 = 1'b0;
+reg diag_cmd4_seen_28 = 1'b0;
 reg [22:0] led_hid_cnt = 23'd0;
 reg [22:0] led_spi_cnt = 23'd0;
 reg [22:0] led_osd_cnt = 23'd0;
@@ -1997,6 +2008,10 @@ reg diag_osd_seen_28 = 1'b0;
 always @(posedge clk_28m) begin
     diag_cmd0_seen_s1 <= diag_cmd0_seen_85;
     diag_cmd0_seen_28 <= diag_cmd0_seen_s1;
+    diag_cmd8_seen_s1 <= diag_cmd8_seen_85;
+    diag_cmd8_seen_28 <= diag_cmd8_seen_s1;
+    diag_cmd4_seen_s1 <= diag_cmd4_seen_85;
+    diag_cmd4_seen_28 <= diag_cmd4_seen_s1;
     diag_sys_seen_s1  <= diag_sys_seen_85;
     diag_sys_seen_28  <= diag_sys_seen_s1;
     if (!pll_lock) begin
@@ -2025,10 +2040,13 @@ wire diag_green_pwm = (diag_slot_cnt[15:11] == 5'd0);
 //   Gruen (leds[2]) : mcu_sys_strobe (sysctrl / amiga.xml, Target 0), noch kein SD/OSD
 //   AUS             : nicht einmal mcu_sys_strobe empfangen
 `ifdef SPR_USE_DDR3
-// Direkte DDR3-Status-Diagnose (streng exklusiv, kein OSD noetig):
-//   Blau  (leds[0]) : ddr3_init_calib_complete = 1 (DDR3 kalibriert & bereit!)
-//   Rot   (leds[1]) : ddr3_pll_lock = 1, calib = 0 (PLL lockt, Kalibrierung haengt)
-//   AUS             : ddr3_pll_lock = 0 (DDR3-PLL lockt gar nicht)
+// Target-0 Sub-Stufen + SPI-Diagnose (streng exklusiv, Gruen nie mit Rot/Blau gemischt):
+//   AUS             : ddr3_calib = 0 oder noch kein mcu_sys_strobe
+//   GRUEN (~3% PWM) : mcu_sys_strobe gesehen, aber KEIN CMD 8 -> CMD 0 (0x5C 0x42) gescheitert!
+//   ROT dauerhaft   : CMD 8 (amiga.xml) gesehen, aber KEIN CMD 4 -> amiga.xml (932 B) gescheitert!
+//   ROT blinkend    : CMD 4 (config) gesehen, aber KEIN sd_card -> XML OK, haengt vor Target 3!
+//   BLAU blinkend   : Target 3 (sd_card) gesehen, aber KEIN OSD -> haengt in sd_card!
+//   BLAU dauerhaft  : Target 2 (OSD) gesehen -> OSD aktiv!
 (* syn_preserve = 1 *) reg ddr3_lock_s1 = 1'b0;
 reg ddr3_lock_28 = 1'b0;
 (* syn_preserve = 1 *) reg ddr3_calib_s1 = 1'b0;
@@ -2039,9 +2057,11 @@ always @(posedge clk_28m) begin
     ddr3_calib_s1 <= ddr3_init_calib_complete;
     ddr3_calib_28 <= ddr3_calib_s1;
 end
-wire diag_blue_on   = ddr3_calib_28;
-wire diag_red_on    = ddr3_lock_28 && !ddr3_calib_28;
-wire diag_green_on  = 1'b0;
+wire diag_blue_on   = ddr3_calib_28 && (diag_osd_seen_28 || (diag_sdc_seen_28 && diag_slot_cnt[23]));
+wire diag_red_on    = ddr3_calib_28 && !diag_osd_seen_28 && !diag_sdc_seen_28 &&
+                      ((diag_cmd4_seen_28 && diag_slot_cnt[23]) || (!diag_cmd4_seen_28 && diag_cmd8_seen_28));
+wire diag_green_on  = ddr3_calib_28 && !diag_osd_seen_28 && !diag_sdc_seen_28 &&
+                      !diag_cmd4_seen_28 && !diag_cmd8_seen_28 && diag_sys_seen_28 && diag_green_pwm;
 `else
 wire diag_blue_on   = diag_osd_seen_28;
 wire diag_red_on    = !diag_osd_seen_28 && diag_sdc_seen_28;

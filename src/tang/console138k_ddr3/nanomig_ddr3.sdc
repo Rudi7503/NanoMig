@@ -20,6 +20,8 @@ set_max_delay 18.0 -from [get_regs {mcu/snap_data*}] -to [get_regs {mcu/status_h
 set_false_path -from [get_regs {mcu/req_85*}] -to [get_regs {mcu/req_28_s1*}]
 set_false_path -from [get_regs {sd_card/spi_preview*}] -to [get_regs {mcu/preview_meta*}]
 set_false_path -from [get_regs {diag_cmd0_seen_85*}] -to [get_regs {diag_cmd0_seen_s1*}]
+set_false_path -from [get_regs {diag_cmd8_seen_85*}] -to [get_regs {diag_cmd8_seen_s1*}]
+set_false_path -from [get_regs {diag_cmd4_seen_85*}] -to [get_regs {diag_cmd4_seen_s1*}]
 set_max_delay 14.0 -from [get_regs {mcu/spi_target_* mcu/spi_in_data_* mcu/req_start*}] -to [get_clocks {clk28}]
 # int_ack_tgl_85 -> int_ack_s1 only (first stage of 2-FF toggle synchronizer)
 set_false_path -from [get_regs {int_ack_tgl_85*}] -to [get_regs {int_ack_s1*}]

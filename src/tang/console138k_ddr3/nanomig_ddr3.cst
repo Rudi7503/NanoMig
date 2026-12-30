@@ -90,7 +90,52 @@ INS_LOC "sd_card/data_out_5_s0" R106C113;
 INS_LOC "sd_card/data_out_6_s0" R106C113;
 INS_LOC "sd_card/data_out_7_s0" R106C113;
 INS_LOC "sd_card/data_out_7_s3" R105C111;
-INS_LOC "sd_card/data_out_0_s5" R105C111;
+// INS_LOC "sd_card/data_out_0_s5" R105C111; (renamed across synthesis seeds)
+// Cluster mcu->sysctrl strobe & int_ack near R104..R105 to eliminate cross-die zig-zag (Rule 24 #3)
+INS_LOC "mcu/byte_done_s1" R105C112;
+INS_LOC "mcu/mcu_sys_strobe_Z_s0" R105C112;
+INS_LOC "sysctrl/int_ack_0_s0" R104C113;
+INS_LOC "sysctrl/int_ack_1_s0" R104C113;
+INS_LOC "sysctrl/int_ack_2_s0" R104C113;
+INS_LOC "sysctrl/int_ack_3_s0" R104C113;
+INS_LOC "sysctrl/int_ack_4_s0" R104C114;
+INS_LOC "sysctrl/int_ack_5_s0" R104C114;
+INS_LOC "sysctrl/int_ack_6_s0" R104C114;
+INS_LOC "sysctrl/int_ack_7_s0" R104C114;
+// Cluster remaining mcu_spi_sync FFs & strobes in R103..R104 C109..C113 (prevents R22..R24 83-row scatter!)
+INS_LOC "mcu/req_28_s1_s0" R104C109;
+INS_LOC "mcu/req_28_s2_s0" R104C109;
+INS_LOC "mcu/req_28_s3_s0" R104C109;
+// INS_LOC "mcu/mcu_hid_strobe_Z_s" R104C109; (optimized away when led_hid_cnt unused)
+INS_LOC "mcu/mcu_osd_strobe_Z_s1" R104C109;
+INS_LOC "mcu/mcu_sdc_strobe_Z_s0" R104C109;
+INS_LOC "mcu/req_85_s0" R104C110;
+INS_LOC "mcu/req_start_s0" R104C110;
+INS_LOC "mcu/spi_cnt_is7_s0" R103C109;
+INS_LOC "mcu/spi_in_nz_s0" R103C109;
+INS_LOC "mcu/ack_s1_s0" R104C111;
+INS_LOC "mcu/ack_s2_s0" R104C111;
+INS_LOC "mcu/snap_req_s2" R104C111;
+INS_LOC "mcu/snap_pending_s1" R103C114;
+INS_LOC "mcu/status_valid_s0" R103C114;
+INS_LOC "mcu/sclk_s1_s0" R104C112;
+INS_LOC "mcu/sclk_s2_s0" R104C112;
+INS_LOC "mcu/din_s1_s0" R104C112;
+INS_LOC "mcu/spi_in_cnt_0_s1" R103C110;
+INS_LOC "mcu/spi_in_cnt_1_s1" R103C110;
+INS_LOC "mcu/spi_in_cnt_2_s0" R103C110;
+INS_LOC "mcu/spi_in_cnt_3_s0" R103C110;
+INS_LOC "mcu/spi_sr_in_0_s0" R103C111;
+INS_LOC "mcu/spi_sr_in_1_s0" R103C111;
+INS_LOC "mcu/spi_sr_in_2_s0" R103C111;
+INS_LOC "mcu/spi_sr_in_3_s0" R103C111;
+INS_LOC "mcu/spi_sr_in_4_s0" R103C112;
+INS_LOC "mcu/spi_sr_in_5_s0" R103C112;
+INS_LOC "mcu/spi_sr_in_6_s0" R103C112;
+INS_LOC "mcu/preview_meta_0_s0" R103C113;
+INS_LOC "mcu/preview_meta_1_s0" R103C113;
+INS_LOC "mcu/preview_sync_0_s0" R103C113;
+INS_LOC "mcu/preview_sync_1_s0" R103C113;
 IO_LOC "spi_irqn" U15; // UART TX
 IO_PORT "spi_irqn" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
 

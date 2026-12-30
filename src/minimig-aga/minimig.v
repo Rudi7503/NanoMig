@@ -474,6 +474,20 @@ wire spr_eng_access   = spr_eng_selected && !dbr && (cpu_rd || cpu_hwr || cpu_lw
 wire [15:0] spr_eng_rdata;
 wire [10:0] vpos;
 
+`ifdef SPR_USE_DDR3
+// Phase 1 DDR3-Only Graphics Control Registers ($DFF840..$DFF85E: 16 words = 32 bytes)
+wire ddr3_gfx_selected = (cpu_address_out[23:5] == (24'hDFF840 >> 5));
+wire ddr3_gfx_access   = ddr3_gfx_selected && !dbr && (cpu_rd || cpu_hwr || cpu_lwr);
+wire [15:0] ddr3_gfx_rdata;
+wire        ddr3_mode_en;
+wire        ddr3_fb_en;
+wire [1:0]  ddr3_fb_fmt;
+wire        ddr3_hz60;
+wire [29:0] ddr3_fb_ptr;
+wire [15:0] ddr3_fb_stride;
+wire [23:0] ddr3_bg_rgb;
+`endif
+
 //instantiate agnus
 agnus AGNUS1
 (
@@ -481,7 +495,11 @@ agnus AGNUS1
 	.clk7_en(clk7_en),
 	.cck(cck),
 	.reset(reset),
+`ifdef SPR_USE_DDR3
+	.aen(sel_reg & !audio_ext_selected & !ham_ext_selected & !spr_eng_selected & !ddr3_gfx_selected),
+`else
 	.aen(sel_reg & !audio_ext_selected & !ham_ext_selected & !spr_eng_selected),
+`endif
 	.rd(cpu_rd),
 	.hwr(cpu_hwr),
 	.lwr(cpu_lwr),
@@ -701,11 +719,18 @@ wire spr_line_swap = hblank && !spr_hblank_d;
 	.vid_read_en     (~hblank),
 	.clip_xmax       (11'd2047),
 
-	// Denise Native Video Tap
+	// Denise Native Video Tap (bypassed when DDR3-only MODE_EN=1!)
+`ifdef SPR_USE_DDR3
+	.amiga_rgb       (ddr3_mode_en ? ddr3_bg_rgb : {denise_r, denise_g, denise_b}),
+	.sprsel_aligned  (ddr3_mode_en ? 1'b0        : denise_sprsel),
+	.pf_front_opaque (ddr3_mode_en ? 1'b0        : denise_pf_front),
+	.pf_any_opaque   (ddr3_mode_en ? 1'b0        : denise_pf_any),
+`else
 	.amiga_rgb       ({denise_r, denise_g, denise_b}),
 	.sprsel_aligned  (denise_sprsel),
 	.pf_front_opaque (denise_pf_front),
 	.pf_any_opaque   (denise_pf_any),
+`endif
 	.blank_n         (~(hblank | vblank)),
 
 	// Avalon-MM DDR3 / SDRAM Memory Master Interface
@@ -731,6 +756,31 @@ wire spr_line_swap = hblank && !spr_hblank_d;
 );
 `endif
 
+
+`ifdef SPR_USE_DDR3
+ddr3_gfx_ctrl u_ddr3_gfx_ctrl (
+	.clk           (clk),
+	.rst_n         (~reset),
+	.reg_cs        (ddr3_gfx_access),
+	.reg_we        (cpu_hwr || cpu_lwr),
+	.reg_addr      (cpu_address_out[4:1]),
+	.reg_wdata     (cpu_data_out),
+	.reg_rdata     (ddr3_gfx_rdata),
+	.vblank        (vblank),
+	.in_active     (~(hblank | vblank)),
+	.vblank_pulse  (sof),
+	.cur_line      (vpos),
+	.ddr3_calib    (spr_ext_wr_calib),
+	.fb_underflow  (1'b0),
+	.mode_en       (ddr3_mode_en),
+	.fb_en         (ddr3_fb_en),
+	.fb_fmt        (ddr3_fb_fmt),
+	.hz60          (ddr3_hz60),
+	.fb_ptr_active (ddr3_fb_ptr),
+	.fb_stride     (ddr3_fb_stride),
+	.bg_rgb        (ddr3_bg_rgb)
+);
+`endif
 
 ciaa CIAA1
 (
@@ -1247,6 +1297,9 @@ assign cpu_data_in = gary_data_out
 		     | ((ham_ext_access && cpu_rd) ? ham_control_shadow : 16'h0000)
                      | ((audio_ext_access && cpu_rd) ? audio_ext_rdata : 16'h0000)
                      | ((spr_eng_access && cpu_rd) ? spr_eng_rdata : 16'h0000)
+`ifdef SPR_USE_DDR3
+                     | ((ddr3_gfx_access && cpu_rd) ? ddr3_gfx_rdata : 16'h0000)
+`endif
 `ifndef DISABLE_IDE
 		     | gayle_data_out
 `endif

@@ -232,6 +232,7 @@ module sprite_ddr3_adapter #(
     reg b8_got_data;
     reg [1:0]   u_blk_rem;
     reg [29:0]  u_cur_byte;
+    reg [DDR_ADDR_WIDTH-1:0] u_next_ddr_addr; // precomputed +32B address (breaks 10ns adder path)
 
     reg [2:0]   u_state;
     reg [255:0] rd_blk0;
@@ -288,6 +289,7 @@ module sprite_ddr3_adapter #(
             b8_got_data       <= 1'b0;
             u_blk_rem         <= 2'd0;
             u_cur_byte        <= 30'd0;
+            u_next_ddr_addr   <= {DDR_ADDR_WIDTH{1'b0}};
             u_state           <= U_IDLE;
             ack_tgl_ui        <= 1'b0;
             resp_data_ui      <= 256'd0;
@@ -340,10 +342,11 @@ module sprite_ddr3_adapter #(
                             endcase
                             u_state <= U_WR_CMD;
                         end else begin
-                            ddr3_cmd    <= 3'b001; // READ block 0
-                            ddr3_addr   <= byte_to_ddr_addr(req_byte_addr_c);
-                            ddr3_cmd_en <= 1'b1;
-                            u_state     <= U_RD_C0;
+                            ddr3_cmd        <= 3'b001; // READ block 0
+                            ddr3_addr       <= byte_to_ddr_addr(req_byte_addr_c);
+                            u_next_ddr_addr <= byte_to_ddr_addr(next_block_addr(req_byte_addr_c));
+                            ddr3_cmd_en     <= 1'b1;
+                            u_state         <= U_RD_C0;
                         end
                     end
                 end
@@ -377,14 +380,15 @@ module sprite_ddr3_adapter #(
                             // Deliver blk0 while overlapping READ of next block (+32B)!
                             resp_data_ui <= ddr3_rd_data;
                             ack_tgl_ui   <= ~ack_tgl_ui;
-                            u_blk_rem    <= req_blk_last_c; // 1 for burst-8, 3 for burst-16
-                            u_cur_byte   <= next_block_addr(u_base_byte);
-                            dd_seen      <= 1'b0;
-                            b8_got_data  <= 1'b0;
-                            ddr3_cmd     <= 3'b001;
-                            ddr3_addr    <= byte_to_ddr_addr(next_block_addr(u_base_byte));
-                            ddr3_cmd_en  <= 1'b1;
-                            u_state      <= U_B8_W1;
+                            u_blk_rem       <= req_blk_last_c; // 1 for burst-8, 3 for burst-16
+                            u_cur_byte      <= next_block_addr(u_base_byte);
+                            dd_seen         <= 1'b0;
+                            b8_got_data     <= 1'b0;
+                            ddr3_cmd        <= 3'b001;
+                            ddr3_addr       <= u_next_ddr_addr;
+                            u_next_ddr_addr <= u_next_ddr_addr + {{(DDR_ADDR_WIDTH-4){1'b0}}, 4'd8}; // +32B in DDR addr units
+                            ddr3_cmd_en     <= 1'b1;
+                            u_state         <= U_B8_W1;
                         end else if (!u_unaligned) begin
                             resp_data_ui <= ddr3_rd_data;
                             ack_tgl_ui   <= ~ack_tgl_ui;
@@ -416,13 +420,14 @@ module sprite_ddr3_adapter #(
                             u_state <= U_IDLE;
                         end else begin
                             // Overlap yet another +32B block immediately (for burst-16)!
-                            u_blk_rem   <= u_blk_rem - 2'd1;
-                            u_cur_byte  <= next_block_addr(u_cur_byte);
-                            dd_seen     <= 1'b0;
-                            b8_got_data <= 1'b0;
-                            ddr3_cmd    <= 3'b001;
-                            ddr3_addr   <= byte_to_ddr_addr(next_block_addr(u_cur_byte));
-                            ddr3_cmd_en <= 1'b1;
+                            u_blk_rem       <= u_blk_rem - 2'd1;
+                            u_cur_byte      <= next_block_addr(u_cur_byte);
+                            dd_seen         <= 1'b0;
+                            b8_got_data     <= 1'b0;
+                            ddr3_cmd        <= 3'b001;
+                            ddr3_addr       <= u_next_ddr_addr;
+                            u_next_ddr_addr <= u_next_ddr_addr + {{(DDR_ADDR_WIDTH-4){1'b0}}, 4'd8};
+                            ddr3_cmd_en     <= 1'b1;
                         end
                     end
                 end
