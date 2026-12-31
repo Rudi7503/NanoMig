@@ -130,6 +130,18 @@ module nanomig (
    output        spr_ext_wr_req,
    output [29:0] spr_ext_wr_byte_addr,
    output [63:0] spr_ext_wr_data,
+   // Phase 1b: Native 1280x720p DDR3-Only Video Scanout Interface
+   input         clk_720p_vid,
+   input         v720_vblank,
+   input         v720_vbl_pulse,
+   input         v720_line_swap,
+   input  [9:0]  v720_render_y,
+   input  [9:0]  v720_cur_line,
+   input         v720_read_en,
+   input         v720_blank_n,
+   output        ddr3_mode_en_out,
+   output        ddr3_hz60_out,
+   output [23:0] ddr3_rgb24_out,
 `endif
 
    // 32-Channel Audio Extension DMA master
@@ -1794,6 +1806,17 @@ minimig minimig
         .spr_ext_wr_req       ( spr_ext_wr_req       ),
         .spr_ext_wr_byte_addr ( spr_ext_wr_byte_addr ),
         .spr_ext_wr_data      ( spr_ext_wr_data      ),
+        .clk_720p_vid         ( clk_720p_vid         ),
+        .v720_vblank          ( v720_vblank          ),
+        .v720_vbl_pulse       ( v720_vbl_pulse       ),
+        .v720_line_swap       ( v720_line_swap       ),
+        .v720_render_y        ( v720_render_y        ),
+        .v720_cur_line        ( v720_cur_line        ),
+        .v720_read_en         ( v720_read_en         ),
+        .v720_blank_n         ( v720_blank_n         ),
+        .ddr3_mode_en_out     ( ddr3_mode_en_out     ),
+        .ddr3_hz60_out        ( ddr3_hz60_out        ),
+        .ddr3_rgb24_out       ( ddr3_rgb24_out       ),
 `endif
 
         // 32-Channel Audio Extension DMA master

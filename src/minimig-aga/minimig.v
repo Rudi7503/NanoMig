@@ -304,6 +304,18 @@ module minimig
 	output        spr_ext_wr_req,
 	output [29:0] spr_ext_wr_byte_addr,
 	output [63:0] spr_ext_wr_data,
+	// Phase 1b: Native 1280x720p DDR3-Only Video Scanout Interface
+	input         clk_720p_vid,
+	input         v720_vblank,
+	input         v720_vbl_pulse,
+	input         v720_line_swap,
+	input  [9:0]  v720_render_y,
+	input  [9:0]  v720_cur_line,
+	input         v720_read_en,
+	input         v720_blank_n,
+	output        ddr3_mode_en_out,
+	output        ddr3_hz60_out,
+	output [23:0] ddr3_rgb24_out,
 `endif
 
 	// 32-Channel Audio Extension DMA master
@@ -698,10 +710,63 @@ reg spr_hblank_d;
 always @(posedge clk) spr_hblank_d <= hblank;
 wire spr_line_swap = hblank && !spr_hblank_d;
 
+`ifdef SPR_USE_DDR3
+// Synchronize ddr3_mode_en & Amiga hblank into clk_720p_vid (clk_hdmi_pix) domain
+(* syn_preserve = 1 *) reg ddr3_mode_vid_s1;
+reg ddr3_mode_vid;
+(* syn_preserve = 1 *) reg amiga_hb_v1;
+reg amiga_hb_v2, amiga_hb_v3;
+always @(posedge clk_720p_vid or posedge reset) begin
+	if (reset) begin
+		ddr3_mode_vid_s1 <= 1'b0;
+		ddr3_mode_vid    <= 1'b0;
+		amiga_hb_v1      <= 1'b1;
+		amiga_hb_v2      <= 1'b1;
+		amiga_hb_v3      <= 1'b1;
+	end else begin
+		ddr3_mode_vid_s1 <= ddr3_mode_en;
+		ddr3_mode_vid    <= ddr3_mode_vid_s1;
+		amiga_hb_v1      <= hblank;
+		amiga_hb_v2      <= amiga_hb_v1;
+		amiga_hb_v3      <= amiga_hb_v2;
+	end
+end
+wire spr_line_swap_vid = amiga_hb_v2 && !amiga_hb_v3;
+
+// Synchronize 720p VBlank & cur_line into clk (clk_sys = 28.57 MHz) for $DFF842/$DFF84E
+(* syn_preserve = 1 *) reg v720_vbl_s1;
+reg v720_vbl_s2, v720_vbl_s3;
+reg [9:0] v720_line_s1, v720_line_s2;
+always @(posedge clk or posedge reset) begin
+	if (reset) begin
+		v720_vbl_s1  <= 1'b0;
+		v720_vbl_s2  <= 1'b0;
+		v720_vbl_s3  <= 1'b0;
+		v720_line_s1 <= 10'd0;
+		v720_line_s2 <= 10'd0;
+	end else begin
+		v720_vbl_s1  <= v720_vblank;
+		v720_vbl_s2  <= v720_vbl_s1;
+		v720_vbl_s3  <= v720_vbl_s2;
+		v720_line_s1 <= v720_cur_line;
+		v720_line_s2 <= v720_line_s1;
+	end
+end
+wire v720_vbl_rise_sys = v720_vbl_s2 && !v720_vbl_s3;
+
+assign ddr3_mode_en_out = ddr3_mode_en;
+assign ddr3_hz60_out    = ddr3_hz60;
+assign ddr3_rgb24_out   = {red, green, blue};
+`endif
+
 (* syn_noprune = 1 *) sprite_engine SPRITE_ENGINE (
 	.clk_render      (clk_spr_render),
 	.clk_sys         (clk),
+`ifdef SPR_USE_DDR3
+	.clk_vid         (clk_720p_vid),
+`else
 	.clk_vid         (clk),
+`endif
 	.rst_n           (~reset),
 
 	// Amiga Custom Bus Interface ($DFF820..$DFF83E)
@@ -712,6 +777,21 @@ wire spr_line_swap = hblank && !spr_hblank_d;
 	.reg_rdata       (spr_eng_rdata),
 
 	// Video Timing Inputs
+`ifdef SPR_USE_DDR3
+	.vblank_pulse    (ddr3_mode_vid ? v720_vbl_pulse       : sof),
+	.line_swap_pulse (ddr3_mode_vid ? v720_line_swap       : spr_line_swap_vid),
+	.scanline_y      (ddr3_mode_vid ? {2'b00, v720_render_y} : {1'b0, vpos}),
+	.vid_x           (11'd0),
+	.vid_read_en     (ddr3_mode_vid ? v720_read_en         : ~amiga_hb_v2),
+	.clip_xmax       (ddr3_mode_vid ? 11'd1280             : 11'd2047),
+
+	// Denise Native Video Tap (bypassed when DDR3-only MODE_EN=1!)
+	.amiga_rgb       (ddr3_mode_vid ? ddr3_bg_rgb : {denise_r, denise_g, denise_b}),
+	.sprsel_aligned  (ddr3_mode_vid ? 1'b0        : denise_sprsel),
+	.pf_front_opaque (ddr3_mode_vid ? 1'b0        : denise_pf_front),
+	.pf_any_opaque   (ddr3_mode_vid ? 1'b0        : denise_pf_any),
+	.blank_n         (ddr3_mode_vid ? v720_blank_n : ~(hblank | vblank)),
+`else
 	.vblank_pulse    (sof),
 	.line_swap_pulse (spr_line_swap),
 	.scanline_y      ({1'b0, vpos}),
@@ -719,19 +799,12 @@ wire spr_line_swap = hblank && !spr_hblank_d;
 	.vid_read_en     (~hblank),
 	.clip_xmax       (11'd2047),
 
-	// Denise Native Video Tap (bypassed when DDR3-only MODE_EN=1!)
-`ifdef SPR_USE_DDR3
-	.amiga_rgb       (ddr3_mode_en ? ddr3_bg_rgb : {denise_r, denise_g, denise_b}),
-	.sprsel_aligned  (ddr3_mode_en ? 1'b0        : denise_sprsel),
-	.pf_front_opaque (ddr3_mode_en ? 1'b0        : denise_pf_front),
-	.pf_any_opaque   (ddr3_mode_en ? 1'b0        : denise_pf_any),
-`else
 	.amiga_rgb       ({denise_r, denise_g, denise_b}),
 	.sprsel_aligned  (denise_sprsel),
 	.pf_front_opaque (denise_pf_front),
 	.pf_any_opaque   (denise_pf_any),
-`endif
 	.blank_n         (~(hblank | vblank)),
+`endif
 
 	// Avalon-MM DDR3 / SDRAM Memory Master Interface
 	.avm_address     (spr_mem_address),
@@ -766,10 +839,10 @@ ddr3_gfx_ctrl u_ddr3_gfx_ctrl (
 	.reg_addr      (cpu_address_out[4:1]),
 	.reg_wdata     (cpu_data_out),
 	.reg_rdata     (ddr3_gfx_rdata),
-	.vblank        (vblank),
-	.in_active     (~(hblank | vblank)),
-	.vblank_pulse  (sof),
-	.cur_line      (vpos),
+	.vblank        (ddr3_mode_en ? v720_vbl_s2       : vblank),
+	.in_active     (ddr3_mode_en ? ~v720_vbl_s2      : ~(hblank | vblank)),
+	.vblank_pulse  (ddr3_mode_en ? v720_vbl_rise_sys : sof),
+	.cur_line      (ddr3_mode_en ? {1'b0, v720_line_s2} : vpos),
 	.ddr3_calib    (spr_ext_wr_calib),
 	.fb_underflow  (1'b0),
 	.mode_en       (ddr3_mode_en),

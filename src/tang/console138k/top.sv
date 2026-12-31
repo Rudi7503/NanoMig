@@ -184,6 +184,93 @@ Gowin_CLKDIV clk_div_5 (
 );
 
 wire	clk_28m = clk_pixel;
+`ifdef SPR_USE_DDR3
+// Phase 1b: Native 1280x720p @ 50/60 Hz PLL (371.875 MHz / 74.375 MHz) + Glitch-Free DCS Clock Mux
+wire clk_720p_x5;
+wire pll_720p_lock;
+pll_720p u_pll_720p (
+    .clkin   (clk),
+    .init_clk(clk),
+    .clkout0 (clk_720p_x5),
+    .lock    (pll_720p_lock)
+);
+
+wire        ddr3_mode_en;
+wire        ddr3_hz60;
+wire [23:0] ddr3_rgb24;
+wire [10:0] hdmi_cx;
+wire [9:0]  hdmi_cy;
+wire        v720_vblank;
+wire        v720_vbl_pulse;
+wire        v720_line_swap;
+wire [9:0]  v720_render_y;
+wire        v720_read_en;
+wire        v720_blank_n;
+wire        sel_720p = ddr3_mode_en && pll_720p_lock;
+
+wire clk_hdmi_x5;
+DCS #(.DCS_MODE("RISING")) u_hdmi_dcs (
+    .CLKOUT  (clk_hdmi_x5),
+    .CLKIN0  (clk_pixel_x5),
+    .CLKIN1  (clk_720p_x5),
+    .CLKIN2  (1'b0),
+    .CLKIN3  (1'b0),
+    .CLKSEL  ({2'b00, sel_720p, !sel_720p}),
+    .SELFORCE(1'b0)
+);
+
+// Single hardware-phase-locked CLKDIV (/5) directly on clk_hdmi_x5 (BANK3_HCLK0):
+// guarantees exact OSER10 FCLK/PCLK phase lock at 371.875 MHz (720p) AND 141.667 MHz (576p)!
+wire clk_hdmi_pix;
+Gowin_CLKDIV clk_div_hdmi (
+    .hclkin(clk_hdmi_x5),
+    .resetn(pll_lock),
+    .clkout(clk_hdmi_pix)
+);
+
+(* syn_preserve = 1 *) reg sel_720p_h1 = 1'b0;
+reg sel_720p_h2 = 1'b0, sel_720p_h3 = 1'b0;
+(* syn_preserve = 1 *) reg hz60_h1 = 1'b0;
+reg hz60_h2 = 1'b0, hz60_h3 = 1'b0;
+(* syn_preserve = 1 *) reg vreset_h1 = 1'b0;
+reg vreset_h2 = 1'b0, vreset_h3 = 1'b0;
+reg [5:0] hdmi_mode_rst_cnt = 6'd63;
+reg hdmi_rst_r = 1'b1;
+always @(posedge clk_hdmi_pix) begin
+    if (!pll_lock) begin
+        sel_720p_h1       <= 1'b0;
+        sel_720p_h2       <= 1'b0;
+        sel_720p_h3       <= 1'b0;
+        hz60_h1           <= 1'b0;
+        hz60_h2           <= 1'b0;
+        hz60_h3           <= 1'b0;
+        vreset_h1         <= 1'b0;
+        vreset_h2         <= 1'b0;
+        vreset_h3         <= 1'b0;
+        hdmi_mode_rst_cnt <= 6'd63;
+        hdmi_rst_r        <= 1'b1;
+    end else begin
+        sel_720p_h1 <= sel_720p;
+        sel_720p_h2 <= sel_720p_h1;
+        sel_720p_h3 <= sel_720p_h2;
+        hz60_h1     <= ddr3_hz60;
+        hz60_h2     <= hz60_h1;
+        hz60_h3     <= hz60_h2;
+        vreset_h1   <= vreset;
+        vreset_h2   <= vreset_h1;
+        vreset_h3   <= vreset_h2;
+        if ((sel_720p_h2 != sel_720p_h3) || (hz60_h2 != hz60_h3)) begin
+            hdmi_mode_rst_cnt <= 6'd63;
+            hdmi_rst_r        <= 1'b1;
+        end else if (hdmi_mode_rst_cnt != 6'd0) begin
+            hdmi_mode_rst_cnt <= hdmi_mode_rst_cnt - 6'd1;
+            hdmi_rst_r        <= 1'b1;
+        end else begin
+            hdmi_rst_r        <= !sel_720p_h2 && (vreset_h2 && !vreset_h3);
+        end
+    end
+end
+`endif
 wire	clk7_en;   
 wire	clk7n_en;   
 
@@ -521,20 +608,75 @@ wire [5:0] video_red;
 wire [5:0] video_green;
 wire [5:0] video_blue;   
 
+`ifdef SPR_USE_DDR3
+wire osd_active;
+wire hdmi_hsync, hdmi_vsync;
+
+// Phase-safe 4-entry CDC FIFO for 576p50 Amiga RGB (clk_28m -> clk_hdmi_pix):
+// clk_div_5 and clk_div_hdmi both divide clk_pixel_x5 by 5 (0 ppm drift, arbitrary static phase).
+// Re-centering rd_ptr to the 2-FF Gray-synced wr_ptr on hdmi_rst_r (VSYNC / mode-switch)
+// guarantees a permanent ~2-cycle (~70 ns) setup/hold window with zero metastable pixel jitter!
+reg [11:0] rgb576_fifo [0:3];
+reg [1:0]  rgb576_wr_ptr  = 2'd0;
+reg [1:0]  rgb576_wr_gray = 2'b00;
+wire [1:0] rgb576_wr_next = rgb576_wr_ptr + 2'd1;
+always @(posedge clk_28m) begin
+    if (!pll_lock) begin
+        rgb576_wr_ptr  <= 2'd0;
+        rgb576_wr_gray <= 2'b00;
+    end else begin
+        rgb576_fifo[rgb576_wr_ptr] <= {red, green, blue};
+        rgb576_wr_ptr  <= rgb576_wr_next;
+        rgb576_wr_gray <= { rgb576_wr_next[1], rgb576_wr_next[1] ^ rgb576_wr_next[0] };
+    end
+end
+
+(* syn_preserve = 1 *) reg [1:0] rgb576_wr_g1 = 2'b00;
+reg [1:0]  rgb576_wr_g2  = 2'b00;
+reg [1:0]  rgb576_rd_ptr = 2'd0;
+reg [11:0] rgb576_sync   = 12'h000;
+wire [1:0] rgb576_wr_bin_h = { rgb576_wr_g2[1], rgb576_wr_g2[1] ^ rgb576_wr_g2[0] };
+always @(posedge clk_hdmi_pix) begin
+    rgb576_wr_g1 <= rgb576_wr_gray;
+    rgb576_wr_g2 <= rgb576_wr_g1;
+    if (hdmi_rst_r)
+        rgb576_rd_ptr <= rgb576_wr_bin_h;
+    else
+        rgb576_rd_ptr <= rgb576_rd_ptr + 2'd1;
+    rgb576_sync <= rgb576_fifo[rgb576_rd_ptr];
+end
+wire [3:0] red_h   = rgb576_sync[11:8];
+wire [3:0] green_h = rgb576_sync[7:4];
+wire [3:0] blue_h  = rgb576_sync[3:0];
+`endif
+
 osd_u8g2 osd_u8g2 (
         .clk(clk_28m),
+`ifdef SPR_USE_DDR3
+        .clk_vid(clk_hdmi_pix),
+        .osd_active(osd_active),
+`endif
         .reset(!pll_lock),
 
         .data_in_strobe(mcu_osd_strobe),
         .data_in_start(mcu_start),
         .data_in(mcu_data_out),
 
+`ifdef SPR_USE_DDR3
+        .hs(sel_720p_h2 ? !hdmi_hsync : hs_n),
+        .vs(sel_720p_h2 ? !hdmi_vsync : vs_n),
+
+        .r_in(sel_720p_h2 ? ddr3_rgb24[23:18] : {red_h,   red_h[3:2]}),
+        .g_in(sel_720p_h2 ? ddr3_rgb24[15:10] : {green_h, green_h[3:2]}),
+        .b_in(sel_720p_h2 ? ddr3_rgb24[7:2]   : {blue_h,  blue_h[3:2]}),
+`else
         .hs(hs_n),
         .vs(vs_n),
 
         .r_in({red,   red[3:2]}),
         .g_in({green, green[3:2]}),
         .b_in({blue,  blue[3:2]}),
+`endif
 
         .r_out(video_red),
         .g_out(video_green),
@@ -779,6 +921,17 @@ nanomig nanomig
  .spr_ext_wr_req(ddr3_wr_req),
  .spr_ext_wr_byte_addr(ddr3_wr_byte_addr),
  .spr_ext_wr_data(ddr3_wr_data),
+ .clk_720p_vid(clk_hdmi_pix),
+ .v720_vblank(v720_vblank),
+ .v720_vbl_pulse(v720_vbl_pulse),
+ .v720_line_swap(v720_line_swap),
+ .v720_render_y(v720_render_y),
+ .v720_cur_line(hdmi_cy),
+ .v720_read_en(v720_read_en),
+ .v720_blank_n(v720_blank_n),
+ .ddr3_mode_en_out(ddr3_mode_en),
+ .ddr3_hz60_out(ddr3_hz60),
+ .ddr3_rgb24_out(ddr3_rgb24),
 `endif
 
  .audio_dma_req(audio_dma_req),
@@ -1595,14 +1748,17 @@ reg [14:0] scaled_audio_right;
 
 assign pa_en = !cpu_reset;   // simply enable amplifier with left channel
 
-reg i2s_clk;
-reg [7:0] i2s_clk_cnt;
+reg i2s_clk = 1'b0;
+reg [7:0] i2s_clk_cnt = 8'd0;
+reg i2s_rise = 1'b0;
 always @(posedge clk_28m) begin
+    i2s_rise <= 1'b0;
     if(i2s_clk_cnt < 28375160 / (24000*32) / 2 - 1)
         i2s_clk_cnt <= i2s_clk_cnt + 8'd1;
     else begin
         i2s_clk_cnt <= 8'd0;
         i2s_clk <= ~i2s_clk;
+        if (!i2s_clk) i2s_rise <= 1'b1;
     end
 end
 
@@ -1614,16 +1770,17 @@ localparam AUDIO_SHIFT = 2;
 wire [15:0] audio_scaled = { { AUDIO_SHIFT+1{audio_mix[15]}}, audio_mix[14:AUDIO_SHIFT] };   
    
 // count 32 bits, 16 left and 16 right channel. MAX samples
-// on rising edge
+// on rising edge (synchronous clk_28m tick frees 1 PRIMARY clock tree!)
 reg [15:0] audio;
 reg [4:0] audio_bit_cnt;
-always @(posedge i2s_clk) begin
+always @(posedge clk_28m) begin
    if(cpu_reset) audio_bit_cnt <= 5'd0;
-   else          audio_bit_cnt <= audio_bit_cnt + 5'd1;
-
-   // latch data so it's stable during transmission
-   if(audio_bit_cnt == 5'd31)
-	 audio <= audio_scaled;   
+   else if(i2s_rise) begin
+       audio_bit_cnt <= audio_bit_cnt + 5'd1;
+       // latch data so it's stable during transmission
+       if(audio_bit_cnt == 5'd31)
+           audio <= audio_scaled;
+   end
 end
 
 // generate i2s signals
@@ -1726,8 +1883,10 @@ end
 wire [2:0] tmds;
 wire tmds_clock;
 
+`ifndef SPR_USE_DDR3
 wire [10:0] hdmi_cx;
 wire [9:0]  hdmi_cy;
+`endif
 
 // 2x32-Bit HDMI-Diagnose (Floppy/IDE/SD Detail-Diagnose)
 reg [7:0] diag_fdc_rd_cnt = 8'd0;
@@ -1781,10 +1940,90 @@ always @(posedge clk_28m) begin
     end
     if (mcu_osd_strobe) diag_osd_rst_seen <= 1'b1;
 end
+`ifdef SPR_USE_DDR3
+// Live 64-bit SPI Target-0 telemetry (visible ONLY while !diag_spi_f_osd && !sel_720p_h2)
+// Zero extra fanout on raw spi_csn/sclk/dat/dir pins.
+reg [7:0] diag_spi_sys_cnt   = 8'd0;
+reg [7:0] diag_spi_start_cnt = 8'd0;
+reg [7:0] diag_spi_first_cmd = 8'hEE;
+reg [7:0] diag_spi_last_cmd  = 8'hEE;
+reg [7:0] diag_spi_last_din  = 8'hEE;
+reg [7:0] diag_spi_dout0     = 8'hEE;
+reg [7:0] diag_spi_dout1     = 8'hEE;
+reg [2:0] diag_spi_bidx      = 3'd0;
+reg       diag_spi_cap0      = 1'b0;
+reg       diag_spi_cap1      = 1'b0;
+reg       diag_spi_got_first = 1'b0;
+reg       diag_spi_f_sys     = 1'b0;
+reg       diag_spi_f_cmd0    = 1'b0;
+reg       diag_spi_f_cmd8    = 1'b0;
+reg       diag_spi_f_cmd4    = 1'b0;
+always @(posedge clk_85m) begin
+    if (!pll_lock) begin
+        diag_spi_sys_cnt   <= 8'd0;
+        diag_spi_start_cnt <= 8'd0;
+        diag_spi_first_cmd <= 8'hEE;
+        diag_spi_last_cmd  <= 8'hEE;
+        diag_spi_last_din  <= 8'hEE;
+        diag_spi_dout0     <= 8'hEE;
+        diag_spi_dout1     <= 8'hEE;
+        diag_spi_bidx      <= 3'd0;
+        diag_spi_cap0      <= 1'b0;
+        diag_spi_cap1      <= 1'b0;
+        diag_spi_got_first <= 1'b0;
+        diag_spi_f_sys     <= 1'b0;
+        diag_spi_f_cmd0    <= 1'b0;
+        diag_spi_f_cmd8    <= 1'b0;
+        diag_spi_f_cmd4    <= 1'b0;
+    end else begin
+        diag_spi_cap0 <= 1'b0;
+        diag_spi_cap1 <= 1'b0;
+        if (diag_spi_cap0) diag_spi_dout0 <= sys_data_out;
+        if (diag_spi_cap1) diag_spi_dout1 <= sys_data_out;
+        if (mcu_sys_strobe) begin
+            diag_spi_f_sys <= 1'b1;
+            if (diag_spi_sys_cnt != 8'hFF) diag_spi_sys_cnt <= diag_spi_sys_cnt + 8'd1;
+            diag_spi_last_din <= mcu_data_out_fast;
+            if (mcu_start_fast) begin
+                if (diag_spi_start_cnt != 8'hFF) diag_spi_start_cnt <= diag_spi_start_cnt + 8'd1;
+                diag_spi_last_cmd <= mcu_data_out_fast;
+                if (mcu_data_out_fast == 8'h00) diag_spi_f_cmd0 <= 1'b1;
+                if (mcu_data_out_fast == 8'h08) diag_spi_f_cmd8 <= 1'b1;
+                if (mcu_data_out_fast == 8'h04) diag_spi_f_cmd4 <= 1'b1;
+                if (!diag_spi_got_first) begin
+                    diag_spi_first_cmd <= mcu_data_out_fast;
+                    diag_spi_got_first <= 1'b1;
+                end
+                diag_spi_bidx <= 3'd1;
+            end else begin
+                if (diag_spi_bidx == 3'd1) diag_spi_cap0 <= 1'b1;
+                if (diag_spi_bidx == 3'd2) diag_spi_cap1 <= 1'b1;
+                if (diag_spi_bidx != 3'd7) diag_spi_bidx <= diag_spi_bidx + 3'd1;
+            end
+        end
+    end
+end
+reg diag_spi_f_sdc = 1'b0;
+reg diag_spi_f_osd = 1'b0;
+always @(posedge clk_28m) begin
+    if (!pll_lock) begin
+        diag_spi_f_sdc <= 1'b0;
+        diag_spi_f_osd <= 1'b0;
+    end else begin
+        if (mcu_sdc_strobe) diag_spi_f_sdc <= 1'b1;
+        if (mcu_osd_strobe) diag_spi_f_osd <= 1'b1;
+    end
+end
+wire [7:0]  diag_spi_flags = { diag_spi_f_sys, diag_spi_f_cmd0, diag_spi_f_cmd8, diag_spi_f_cmd4,
+                               diag_spi_f_sdc, diag_spi_f_osd, spi_intn, jtagseln };
+wire [31:0] diag_row0 = { diag_spi_sys_cnt, diag_spi_start_cnt, diag_spi_first_cmd, diag_spi_last_cmd };
+wire [31:0] diag_row1 = { diag_spi_dout0,   diag_spi_dout1,     diag_spi_flags,     diag_spi_last_din };
+`else
 wire diag_crc_ok = !diag_bad_wr_cnt && (diag_flash_64 == diag_sdram_64) && (diag_flash_64 != 64'd0);
 wire [7:0] diag_boot_byte = { rom_done, diag_crc_ok, diag_cpu_rst_n, diag_seen_rd, diag_rd_active, diag_bus_stage };
 wire [31:0] diag_row0 = { diag_fdc_rd_cnt, diag_ide_rd_cnt, diag_sd_done_cnt, diag_fdd_led_cnt, diag_df0_present, diag_df0_mnt_seen, diag_osd_rst_seen, sd_busy };
 wire [31:0] diag_row1 = { diag_boot_byte, diag_first_b0, diag_first_b1, diag_df0_size_hi };
+`endif
 
 wire diag_ovl_x   = (hdmi_cx >= 11'd96) && (hdmi_cx < 11'd608);
 wire diag_ovl_y0  = (hdmi_cy >= 10'd32) && (hdmi_cy < 10'd52);
@@ -1793,29 +2032,68 @@ wire [10:0] diag_x_rel = hdmi_cx - 11'd96;
 wire [4:0]  diag_bit   = diag_x_rel[8:4];
 wire diag_val = diag_ovl_y0 ? diag_row0[5'd31 - diag_bit] : diag_row1[5'd31 - diag_bit];
 wire diag_bar = (diag_x_rel[3:0] < 4'd12);
+`ifdef SPR_USE_DDR3
+wire diag_on  = !diag_spi_f_osd && !sel_720p_h2 && diag_ovl_x && (diag_ovl_y0 || diag_ovl_y1);
+`else
 wire diag_on  = 1'b0;
+`endif
 wire [23:0] diag_col = diag_bar ? (diag_val ? 24'h00FF00 : 24'h303030) : ((diag_bit[1:0] == 2'b11) ? 24'hFFFF00 : 24'h000000);
+`ifdef SPR_USE_DDR3
+// Phase 1b: 1280x720p scanout timing in clk_hdmi_pix domain
+wire [10:0] fw_720p = hz60_h2 ? 11'd1650 : 11'd1980;
+assign v720_read_en   = ((hdmi_cy < 10'd720) && (hdmi_cx < 11'd1278)) ||
+                        (((hdmi_cy < 10'd719) || (hdmi_cy == 10'd749)) && (hdmi_cx >= (fw_720p - 11'd2)));
+assign v720_blank_n   = ((hdmi_cy < 10'd720) && (hdmi_cx < 11'd1279)) ||
+                        (((hdmi_cy < 10'd719) || (hdmi_cy == 10'd749)) && (hdmi_cx == (fw_720p - 11'd1)));
+assign v720_line_swap = (hdmi_cx >= 11'd1280 && hdmi_cx < 11'd1288) &&
+                        ((hdmi_cy < 10'd719) || (hdmi_cy == 10'd748) || (hdmi_cy == 10'd749));
+assign v720_render_y  = (hdmi_cy == 10'd748) ? 10'd0 :
+                        (hdmi_cy == 10'd749) ? 10'd1 :
+                        (hdmi_cy + 10'd2);
+assign v720_vbl_pulse = (hdmi_cy == 10'd721) && (hdmi_cx < 11'd16);
+assign v720_vblank    = (hdmi_cy >= 10'd720);
+
+wire [23:0] hdmi_rgb = diag_on ? diag_col :
+                       (sel_720p_h2 && !osd_active) ? ddr3_rgb24 :
+                       { video_red, 2'b00, video_green, 2'b00, video_blue, 2'b00 };
+`else
 wire [23:0] hdmi_rgb = diag_on ? diag_col : { video_red, 2'b00, video_green, 2'b00, video_blue, 2'b00 };
+`endif
 
 hdmi #(
     .AUDIO_RATE(48000), .AUDIO_BIT_WIDTH(16),
     .VENDOR_NAME( { "MiSTle", 16'd0} ),
     .PRODUCT_DESCRIPTION( {"Nanomig", 72'd0} )
 ) hdmi(
+`ifdef SPR_USE_DDR3
+  .clk_pixel_x5(clk_hdmi_x5),
+  .clk_pixel(clk_hdmi_pix),
+`else
   .clk_pixel_x5(clk_pixel_x5),
   .clk_pixel(clk_pixel),
+`endif
   .clk_audio(clk_audio),
   .audio_sample_word( audio_reg ),
   .tmds(tmds),
   .tmds_clock(tmds_clock),
   .cx_out(hdmi_cx),
   .cy_out(hdmi_cy),
+`ifdef SPR_USE_DDR3
+  .hsync_out(hdmi_hsync),
+  .vsync_out(hdmi_vsync),
+  .mode_720p(sel_720p_h2),
+  .mode_720p_60hz(hz60_h2),
+`endif
 
   .pal_mode(vpal),
   .short_frame ( short_frame ),
   .screen ( osd_video_screen ),
   .interlace(interlace),
+`ifdef SPR_USE_DDR3
+  .reset(hdmi_rst_r),      // synchronous HDMI counter reset (clk_hdmi_pix)
+`else
   .reset(vreset),    // signal to synchronize HDMI
+`endif
 
   .rgb( hdmi_rgb )
 );

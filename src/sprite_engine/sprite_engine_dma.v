@@ -35,6 +35,9 @@ module sprite_engine_dma (
     input  wire        vblank_pulse,    // Frame boundary: atomic pointer swap & cache invalidate
     input  wire        start_line,      // Scanline boundary: start processing line Y+1
     input  wire signed [11:0] cur_y,    // Scanline to render (-2048..+2047)
+`ifdef SPR_USE_DDR3
+    input  wire        y_mode_720p,     // 1 = 1280x720p active Y range (0..719)
+`endif
 
     // Avalon-MM Memory Master interface
     output reg  [31:0] avm_address,
@@ -683,7 +686,11 @@ module sprite_engine_dma (
                     d_height_zero     <= (d_height == 16'd0);
                     d_width_b_zero    <= (d_width_b == 8'd0);
                     eval_desc_en      <= (d_height != 16'd0) && (d_prio != 8'h00) && (d_width_b != 8'd0);
+`ifdef SPR_USE_DDR3
+                    cur_y_lt_300      <= !cur_y[11] && (cur_y < (y_mode_720p ? 12'sd720 : 12'sd300));
+`else
                     cur_y_lt_300      <= !cur_y[11] && (cur_y < 12'sd300);
+`endif
                     eval_small_sprite <= is_small_sprite;
                     eval_small_words  <= small_words_calc[7:0];
                     eval_spr_w_px     <= calc_spr_w_px(eval_eff_w, d_fmt[5:0]);

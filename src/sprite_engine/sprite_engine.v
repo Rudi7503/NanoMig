@@ -129,8 +129,15 @@ module sprite_engine (
     reg        vbl_s3;
     (* syn_preserve = 1 *) reg sol_s1, sol_s2;
     reg        sol_s3, sol_s4;
-    reg signed [11:0] scanline_y_latched_sys;
+    reg signed [11:0] scanline_y_latched_vid;
     reg signed [11:0] scanline_y_r1, scanline_y_r2;
+
+    always @(posedge clk_vid or negedge rst_n) begin
+        if (!rst_n)
+            scanline_y_latched_vid <= 12'sd0;
+        else if (line_swap_pulse)
+            scanline_y_latched_vid <= scanline_y;
+    end
 
     always @(posedge clk_sys or negedge rst_n) begin
         if (!rst_n) begin
@@ -142,7 +149,6 @@ module sprite_engine (
             dma_wr_addr_sys        <= 4'd0;
             dma_wr_data_sys        <= 16'd0;
             dma_wr_tgl_sys         <= 1'b0;
-            scanline_y_latched_sys <= 12'sd0;
 `ifdef SPR_USE_DDR3
             reg_rd_d               <= 1'b0;
             ul_addr                <= 30'd0;
@@ -185,8 +191,6 @@ module sprite_engine (
                 ul_phase <= 1'b0;
             end
 `endif
-            if (line_swap_pulse)
-                scanline_y_latched_sys <= scanline_y;
             if (reg_wr_pulse) begin
                 if (reg_addr <= 4'd2) begin
                     dma_wr_addr_sys <= reg_addr;
@@ -265,7 +269,7 @@ module sprite_engine (
             sol_s2        <= sol_s1;
             sol_s3        <= sol_s2;
             sol_s4        <= sol_s3;
-            scanline_y_r1 <= scanline_y_latched_sys;
+            scanline_y_r1 <= scanline_y_latched_vid;
             scanline_y_r2 <= scanline_y_r1;
 `ifdef SPR_USE_DDR3
             ul_wr_s1      <= ul_wr_tgl_sys;
@@ -392,6 +396,9 @@ module sprite_engine (
         .vblank_pulse      (vbl_render),
         .start_line        (sol_render),
         .cur_y             (scanline_y_r2),
+`ifdef SPR_USE_DDR3
+        .y_mode_720p       (clip_xmax == 11'd1280),
+`endif
 
         .avm_address       (avm_address),
         .avm_burstcount    (avm_burstcount),

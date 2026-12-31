@@ -263,7 +263,27 @@ OSER10 gwSer2 (
   .RESET( reset ) 
   );
    
+`ifdef SPR_USE_DDR3
+// 4th OSER10 for tmds_clock: exact IOLOGIC delay/phase match to tmds[2:0] at 743.75 Mbps (720p)!
+OSER10 gwSerClk (
+  .Q( tmds_clock ),
+  .D0( 1'b1 ),
+  .D1( 1'b1 ),
+  .D2( 1'b1 ),
+  .D3( 1'b1 ),
+  .D4( 1'b1 ),
+  .D5( 1'b0 ),
+  .D6( 1'b0 ),
+  .D7( 1'b0 ),
+  .D8( 1'b0 ),
+  .D9( 1'b0 ),
+  .PCLK( clk_pixel ),
+  .FCLK( clk_pixel_x5 ),
+  .RESET( reset )
+  );
+`else
 assign tmds_clock = clk_pixel;
+`endif
 `endif //  `ifdef GOWIN
    
 // MODEL_TECH and Altera work in reverse order data

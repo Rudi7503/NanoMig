@@ -106,6 +106,7 @@
         <File path="tang/console138k/sprite_ddr3_adapter.v" type="file.verilog" enable="1"/>
         <File path="tang/console138k_ddr3/ddr3_sprite_subsystem.v" type="file.verilog" enable="1"/>
         <File path="tang/console138k_ddr3/ddr3_gfx_ctrl.v" type="file.verilog" enable="1"/>
+        <File path="tang/console138k_ddr3/pll_720p.v" type="file.verilog" enable="1"/>
         <File path="tang/console138k_ddr3/test_proj/src/gowin_pll/gowin_pll.v" type="file.verilog" enable="1"/>
         <File path="tang/console138k_ddr3/test_proj/src/gowin_pll/gowin_pll_mod.v" type="file.verilog" enable="1"/>
         <File path="tang/console138k_ddr3/test_proj/src/ddr3_memory_interface/ddr3_memory_interface.v" type="file.verilog" enable="1"/>

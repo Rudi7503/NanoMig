@@ -58,12 +58,12 @@ module sprite_engine_linebuf (
 );
 
     // ----------------------------------------------------------------
-    // clk_vid Domain: Line-Swap Toggle & 8-Entry FF-FIFO Read Pointer
+    // clk_vid Domain: Line-Swap Toggle & 4-Quad (16-Pixel) FIFO Read Pointer
     // ----------------------------------------------------------------
     reg        line_swap_d;
     reg        swap_tgl_vid;
-    reg [2:0]  fifo_rd_ptr_vid;
-    reg [2:0]  fifo_rd_gray_vid;
+    reg [4:0]  vid_pix_cnt;          // [1:0]=bank 0..3, [4:2]=quad rd ptr (0..7)
+    reg [2:0]  quad_rd_gray_vid;
 
     function [2:0] bin2gray3(input [2:0] b);
         bin2gray3 = b ^ {1'b0, b[2:1]};
@@ -73,23 +73,23 @@ module sprite_engine_linebuf (
         gray2bin3 = {g[2], g[2]^g[1], g[2]^g[1]^g[0]};
     endfunction
 
-    wire [2:0] next_rd_ptr_vid = fifo_rd_ptr_vid + 3'd1;
+    wire [4:0] next_vid_pix_cnt = vid_pix_cnt + 5'd1;
 
     always @(posedge clk_vid or negedge rst_n) begin
         if (!rst_n) begin
             line_swap_d      <= 1'b0;
             swap_tgl_vid     <= 1'b0;
-            fifo_rd_ptr_vid  <= 3'd0;
-            fifo_rd_gray_vid <= 3'd0;
+            vid_pix_cnt      <= 5'd0;
+            quad_rd_gray_vid <= 3'd0;
         end else begin
             line_swap_d <= line_swap_pulse;
             if (line_swap_pulse && !line_swap_d) begin
                 swap_tgl_vid     <= ~swap_tgl_vid;
-                fifo_rd_ptr_vid  <= 3'd0;
-                fifo_rd_gray_vid <= 3'd0;
+                vid_pix_cnt      <= 5'd0;
+                quad_rd_gray_vid <= 3'd0;
             end else if (vid_read_en) begin
-                fifo_rd_ptr_vid  <= next_rd_ptr_vid;
-                fifo_rd_gray_vid <= bin2gray3(next_rd_ptr_vid);
+                vid_pix_cnt      <= next_vid_pix_cnt;
+                quad_rd_gray_vid <= bin2gray3(next_vid_pix_cnt[4:2]);
             end
         end
     end
@@ -112,13 +112,13 @@ module sprite_engine_linebuf (
             swap_s1    <= swap_tgl_vid;
             swap_s2    <= swap_s1;
             swap_s3    <= swap_s2;
-            rd_gray_s1 <= fifo_rd_gray_vid;
+            rd_gray_s1 <= quad_rd_gray_vid;
             rd_gray_s2 <= rd_gray_s1;
         end
     end
 
     wire       swap_edge_85   = (swap_s2 != swap_s3);
-    wire [2:0] rd_ptr_sync_85 = gray2bin3(rd_gray_s2);
+    wire [2:0] rd_quad_sync_85 = gray2bin3(rd_gray_s2);
 
     // Ping-pong bank selection (entirely in clk_render!)
     reg       buf_sel;
@@ -127,17 +127,20 @@ module sprite_engine_linebuf (
     assign render_ready = ~init_clearing;
 
     // ----------------------------------------------------------------
-    // 8 x 32-Bit Flip-Flop Prefetch FIFO + Port B Clear-on-Read FSM
+    // 4-Quad (16-Pixel) Parallel Bank Prefetch FIFO + Port B Clear-on-Read FSM
+    // Prefetches 4 pixels every 2 clk_render cycles = 171.18 Mpix/s (> 74.375 MHz 720p!)
     // ----------------------------------------------------------------
-    reg [31:0] fifo_mem [0:7];
-    reg [2:0]  fifo_wr_ptr_85;
-    reg [10:0] prefetch_col;
-    reg [1:0]  prefetch_col_d;
-    reg        pb_phase;         // 0 = read BRAM, 1 = latch FIFO + clear BRAM to 0
+    reg [31:0] fifo_b0 [0:3];
+    reg [31:0] fifo_b1 [0:3];
+    reg [31:0] fifo_b2 [0:3];
+    reg [31:0] fifo_b3 [0:3];
+    reg [2:0]  quad_wr_ptr_85;
+    reg [8:0]  prefetch_quad;
+    reg        pb_phase;         // 0 = read 4 BRAM banks, 1 = latch quad FIFO + clear 4 BRAM banks
     reg        prefetch_active;
 
-    wire [2:0] fifo_used   = fifo_wr_ptr_85 - rd_ptr_sync_85;
-    wire       pb_clear_we = prefetch_active && (pb_phase == 1'b1);
+    wire [2:0] quad_fifo_used = quad_wr_ptr_85 - rd_quad_sync_85;
+    wire       pb_clear_we    = prefetch_active && (pb_phase == 1'b1);
 
     // ----------------------------------------------------------------
     // Store-to-Load Write-Forwarding Bypass Logic (Quad-Bank Aware)
@@ -195,15 +198,10 @@ module sprite_engine_linebuf (
     wire [31:0] ram_r_b2_q = (buf_sel == 1'b0) ? ram0_b2_q : ram1_b2_q;
     wire [31:0] ram_r_b3_q = (buf_sel == 1'b0) ? ram0_b3_q : ram1_b3_q;
 
-    wire [31:0] ram_vid_q = (buf_sel == 1'b0) ? (
-        (prefetch_col_d == 2'd0) ? ram1_b0_q :
-        (prefetch_col_d == 2'd1) ? ram1_b1_q :
-        (prefetch_col_d == 2'd2) ? ram1_b2_q : ram1_b3_q
-    ) : (
-        (prefetch_col_d == 2'd0) ? ram0_b0_q :
-        (prefetch_col_d == 2'd1) ? ram0_b1_q :
-        (prefetch_col_d == 2'd2) ? ram0_b2_q : ram0_b3_q
-    );
+    wire [31:0] ram_vid_b0_q = (buf_sel == 1'b0) ? ram1_b0_q : ram0_b0_q;
+    wire [31:0] ram_vid_b1_q = (buf_sel == 1'b0) ? ram1_b1_q : ram0_b1_q;
+    wire [31:0] ram_vid_b2_q = (buf_sel == 1'b0) ? ram1_b2_q : ram0_b2_q;
+    wire [31:0] ram_vid_b3_q = (buf_sel == 1'b0) ? ram1_b3_q : ram0_b3_q;
 
     // Bypass mux per bank (active write > previous write > BRAM Port B)
     wire wr_addr_match = (rd_render_x_d1[10:2] == wr_x[10:2]);
@@ -241,9 +239,8 @@ module sprite_engine_linebuf (
             buf_sel         <= 1'b0;
             init_clearing   <= 1'b1;
             init_col        <= 9'd0;
-            fifo_wr_ptr_85  <= 3'd0;
-            prefetch_col    <= 11'd0;
-            prefetch_col_d  <= 2'd0;
+            quad_wr_ptr_85  <= 3'd0;
+            prefetch_quad   <= 9'd0;
             pb_phase        <= 1'b0;
             prefetch_active <= 1'b0;
         end else if (init_clearing) begin
@@ -254,24 +251,25 @@ module sprite_engine_linebuf (
             end
         end else if (swap_edge_85) begin
             buf_sel         <= ~buf_sel;
-            fifo_wr_ptr_85  <= 3'd0;
-            prefetch_col    <= 11'd0;
-            prefetch_col_d  <= 2'd0;
+            quad_wr_ptr_85  <= 3'd0;
+            prefetch_quad   <= 9'd0;
             pb_phase        <= 1'b0;
             prefetch_active <= 1'b1;
         end else if (prefetch_active) begin
             if (pb_phase == 1'b0) begin
-                if (fifo_used < 3'd6) begin
-                    prefetch_col_d <= prefetch_col[1:0];
-                    pb_phase       <= 1'b1;
+                if (quad_fifo_used < 3'd4) begin
+                    pb_phase <= 1'b1;
                 end
             end else begin
-                fifo_mem[fifo_wr_ptr_85] <= ram_vid_q;
-                fifo_wr_ptr_85           <= fifo_wr_ptr_85 + 3'd1;
-                if (prefetch_col == 11'd2047) begin
+                fifo_b0[quad_wr_ptr_85[1:0]] <= ram_vid_b0_q;
+                fifo_b1[quad_wr_ptr_85[1:0]] <= ram_vid_b1_q;
+                fifo_b2[quad_wr_ptr_85[1:0]] <= ram_vid_b2_q;
+                fifo_b3[quad_wr_ptr_85[1:0]] <= ram_vid_b3_q;
+                quad_wr_ptr_85               <= quad_wr_ptr_85 + 3'd1;
+                if (prefetch_quad == 9'd511) begin
                     prefetch_active <= 1'b0;
                 end else begin
-                    prefetch_col <= prefetch_col + 11'd1;
+                    prefetch_quad <= prefetch_quad + 9'd1;
                 end
                 pb_phase <= 1'b0;
             end
@@ -291,21 +289,21 @@ module sprite_engine_linebuf (
     wire       ram0_b1_we_a = (buf_sel == 1'b0) && wr_we_b1_now;
     wire       ram0_b2_we_a = (buf_sel == 1'b0) && wr_we_b2_now;
     wire       ram0_b3_we_a = (buf_sel == 1'b0) && wr_we_b3_now;
-    wire       ram0_b0_we_b = init_clearing || ((buf_sel == 1'b1) && pb_clear_we && (prefetch_col[1:0] == 2'd0));
-    wire       ram0_b1_we_b = init_clearing || ((buf_sel == 1'b1) && pb_clear_we && (prefetch_col[1:0] == 2'd1));
-    wire       ram0_b2_we_b = init_clearing || ((buf_sel == 1'b1) && pb_clear_we && (prefetch_col[1:0] == 2'd2));
-    wire       ram0_b3_we_b = init_clearing || ((buf_sel == 1'b1) && pb_clear_we && (prefetch_col[1:0] == 2'd3));
-    wire [8:0] ram0_pb_addr = init_clearing ? init_col : ((buf_sel == 1'b0) ? rd_render_x[10:2] : prefetch_col[10:2]);
+    wire       ram0_b0_we_b = init_clearing || ((buf_sel == 1'b1) && pb_clear_we);
+    wire       ram0_b1_we_b = init_clearing || ((buf_sel == 1'b1) && pb_clear_we);
+    wire       ram0_b2_we_b = init_clearing || ((buf_sel == 1'b1) && pb_clear_we);
+    wire       ram0_b3_we_b = init_clearing || ((buf_sel == 1'b1) && pb_clear_we);
+    wire [8:0] ram0_pb_addr = init_clearing ? init_col : ((buf_sel == 1'b0) ? rd_render_x[10:2] : prefetch_quad);
 
     wire       ram1_b0_we_a = (buf_sel == 1'b1) && wr_we_b0_now;
     wire       ram1_b1_we_a = (buf_sel == 1'b1) && wr_we_b1_now;
     wire       ram1_b2_we_a = (buf_sel == 1'b1) && wr_we_b2_now;
     wire       ram1_b3_we_a = (buf_sel == 1'b1) && wr_we_b3_now;
-    wire       ram1_b0_we_b = init_clearing || ((buf_sel == 1'b0) && pb_clear_we && (prefetch_col[1:0] == 2'd0));
-    wire       ram1_b1_we_b = init_clearing || ((buf_sel == 1'b0) && pb_clear_we && (prefetch_col[1:0] == 2'd1));
-    wire       ram1_b2_we_b = init_clearing || ((buf_sel == 1'b0) && pb_clear_we && (prefetch_col[1:0] == 2'd2));
-    wire       ram1_b3_we_b = init_clearing || ((buf_sel == 1'b0) && pb_clear_we && (prefetch_col[1:0] == 2'd3));
-    wire [8:0] ram1_pb_addr = init_clearing ? init_col : ((buf_sel == 1'b1) ? rd_render_x[10:2] : prefetch_col[10:2]);
+    wire       ram1_b0_we_b = init_clearing || ((buf_sel == 1'b0) && pb_clear_we);
+    wire       ram1_b1_we_b = init_clearing || ((buf_sel == 1'b0) && pb_clear_we);
+    wire       ram1_b2_we_b = init_clearing || ((buf_sel == 1'b0) && pb_clear_we);
+    wire       ram1_b3_we_b = init_clearing || ((buf_sel == 1'b0) && pb_clear_we);
+    wire [8:0] ram1_pb_addr = init_clearing ? init_col : ((buf_sel == 1'b1) ? rd_render_x[10:2] : prefetch_quad);
 
     sprite_linebuf_dpram #(.DATA_WIDTH(32), .ADDR_WIDTH(9)) u_ram0_b0 (
         .clk_a(clk_render), .we_a(ram0_b0_we_a), .addr_a(wr_x[10:2]),   .data_a(render_d_b0), .q_a(ram0_b0_qa),
@@ -342,15 +340,21 @@ module sprite_engine_linebuf (
     );
 
     // ----------------------------------------------------------------
-    // clk_vid Domain: Output from 8-Entry Prefetch FIFO
+    // clk_vid Domain: Output from 4-Quad (16-Pixel) Parallel Bank FIFO
     // ----------------------------------------------------------------
+    wire [31:0] vid_fifo_word =
+        (vid_pix_cnt[1:0] == 2'd0) ? fifo_b0[vid_pix_cnt[3:2]] :
+        (vid_pix_cnt[1:0] == 2'd1) ? fifo_b1[vid_pix_cnt[3:2]] :
+        (vid_pix_cnt[1:0] == 2'd2) ? fifo_b2[vid_pix_cnt[3:2]] :
+                                     fifo_b3[vid_pix_cnt[3:2]];
+
     always @(posedge clk_vid or negedge rst_n) begin
         if (!rst_n) begin
             vid_prio <= 8'h00;
             vid_rgb  <= 24'h000000;
         end else if (vid_read_en) begin
-            vid_prio <= fifo_mem[fifo_rd_ptr_vid][31:24];
-            vid_rgb  <= fifo_mem[fifo_rd_ptr_vid][23:0];
+            vid_prio <= vid_fifo_word[31:24];
+            vid_rgb  <= vid_fifo_word[23:0];
         end
     end
 
