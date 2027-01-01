@@ -7,6 +7,10 @@
 
 module osd_u8g2 (
   input        clk,
+`ifdef SPR_USE_DDR3
+  input        clk_vid,
+  output       osd_active,
+`endif
   input        reset,
 
   input        data_in_strobe,
@@ -32,6 +36,18 @@ localparam VCNT_BITS = 10;
 
 // OSD is enabled and visible
 reg enabled;
+`ifdef SPR_USE_DDR3
+wire clk_vid_int = clk_vid;
+(* syn_preserve = 1 *) reg enabled_s1 = 1'b0;
+reg enabled_vid = 1'b0;
+always @(posedge clk_vid_int) begin
+    enabled_s1  <= enabled;
+    enabled_vid <= enabled_s1;
+end
+`else
+wire clk_vid_int = clk;
+wire enabled_vid = enabled;
+`endif
 
 // -------------------------- OSD painting -------------------------------
 
@@ -61,9 +77,12 @@ wire [5:0] osd_b = (tactive && osd_pix)?osd_pix_col:sactive?{4'b0100, b_in[5:4]}
    
 // draw active osd, add some shadow to those parts outside osd
 // that are covered by shadow
-assign r_out = !enabled?r_in:active?osd_r:sactive?{1'b0, r_in[5:1]}:r_in;
-assign g_out = !enabled?g_in:active?osd_g:sactive?{1'b0, g_in[5:1]}:g_in;
-assign b_out = !enabled?b_in:active?osd_b:sactive?{1'b0, b_in[5:1]}:b_in;   
+assign r_out = !enabled_vid?r_in:active?osd_r:sactive?{1'b0, r_in[5:1]}:r_in;
+assign g_out = !enabled_vid?g_in:active?osd_g:sactive?{1'b0, g_in[5:1]}:g_in;
+assign b_out = !enabled_vid?b_in:active?osd_b:sactive?{1'b0, b_in[5:1]}:b_in;
+`ifdef SPR_USE_DDR3
+assign osd_active = enabled_vid && (active || sactive);
+`endif
 
 `define BORDER 2
 `define SHADOW 4
@@ -80,7 +99,7 @@ wire [VCNT_BITS-1:0] vstart = {1'b0, scr_height[VCNT_BITS-1:1]}-8*`HEIGHT*`SCALE
 wire signed [HCNT_BITS:0] hpos = $signed({1'b0, hcnt}) - $signed({1'b0, hstart});
 wire signed [VCNT_BITS:0] vpos = $signed({1'b0, vcnt}) - $signed({1'b0, vstart});
 
-always @(posedge clk) begin
+always @(posedge clk_vid_int) begin
    // entire OSD area incl border
    active <= hpos >= -(`SCALE*`BORDER+1) &&
              hpos < `SCALE*`BORDER+8*`WIDTH*`SCALE-1 &&
@@ -148,7 +167,7 @@ wire [6:0] vpix  = vpos[6:0];  // vertical pixel position inside OSD
 
 reg [7:0] buffer_byte;
 assign osd_pix = buffer_byte[vpix[3:1]];
-always @(posedge clk)
+always @(posedge clk_vid_int)
     buffer_byte <= buffer[{ vpix[6:4], hpixD[7:1] }];
    
 assign osd_pix_col = 6'd63;
@@ -156,7 +175,42 @@ assign osd_pix_col = 6'd63;
 // -------------------------- video signal analysis -------------------------
    
 // analyze video timing to determine center of screen
-always @(posedge clk) begin
+`ifdef SPR_USE_DDR3
+// 2-FF sync of hs/vs into clk_vid_int (clk_hdmi_pix) prevents edge-skew race
+// against Amber (clk_28m) across u_pix_dcs, which would corrupt scr_width/scr_height.
+(* syn_preserve = 1 *) reg hs_s1 = 1'b1;
+reg hs_s2 = 1'b1;
+(* syn_preserve = 1 *) reg vs_s1 = 1'b1;
+reg vs_s2 = 1'b1;
+always @(posedge clk_vid_int) begin
+   hs_s1 <= hs;
+   hs_s2 <= hs_s1;
+   vs_s1 <= vs;
+   vs_s2 <= vs_s1;
+
+   // ---- hsync processing -----
+   hsD <= hs_s2;
+
+   // end of hsync, rising edge
+   if(hs_s2 && !hsD) begin
+      scr_width <= hcnt;
+      hcnt <= 0;
+   end else
+     hcnt <= hcnt + 12'd1;
+   
+   if(hs_s2 && !hsD) begin
+      // ---- vsync processing -----
+      vsD <= vs_s2;
+      // begin of vsync, falling edge
+      if(!vs_s2 && vsD) begin
+         scr_height <= vcnt;
+         vcnt <= 0;
+      end else
+        vcnt <= vcnt + 10'd1;
+   end
+end
+`else
+always @(posedge clk_vid_int) begin
    // ---- hsync processing -----
    hsD <= hs;
 
@@ -178,5 +232,6 @@ always @(posedge clk) begin
         vcnt <= vcnt + 10'd1;
    end
 end
+`endif
    
 endmodule

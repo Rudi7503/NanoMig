@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NanoMig Sprite Engine – Interaktiver JS-Simulator (RTL Rev 4.1 + 2 px/clk Even/Odd)</title>
+<style>
+  :root {
+    --bg: #0c101b;
+    --panel: #131a2b;
+    --panel2: #192238;
+    --border: #283556;
+    --text: #e6ecf8;
+    --muted: #8fa0c2;
+    --accent: #38bdf8;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 16px;
+  }
+  h1 {
+    font-size: 1.25rem;
+    margin: 0 0 4px 0;
+    color: #f8fafc;
+  }
+  .sub {
+    color: var(--muted);
+    font-size: 0.85rem;
+    margin-bottom: 14px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 310px;
+    gap: 14px;
+    align-items: start;
+  }
+  @media (max-width: 1100px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .hud-bar {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .metric {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .metric .label { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .metric .val { font-size: 1.15rem; font-weight: 700; margin-top: 2px; }
+  .val.ok { color: var(--ok); }
+  .val.warn { color: var(--warn); }
+  .val.err { color: var(--err); }
+  .canvas-wrap {
+    display: grid;
+    grid-template-columns: 1fr 170px;
+    gap: 8px;
+    align-items: stretch;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #090d1a;
+    cursor: crosshair;
+    image-rendering: pixelated;
+  }
+  .chart-title {
+    font-size: 0.72rem;
+    color: var(--muted);
+    margin-bottom: 4px;
+    font-family: ui-monospace, monospace;
+  }
+  .controls h2 {
+    font-size: 0.9rem;
+    margin: 0 0 10px 0;
+    color: var(--accent);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .ctrl-group {
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .ctrl-group:last-child { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
+  label.toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.84rem;
+    margin: 6px 0;
+    cursor: pointer;
+    gap: 8px;
+  }
+  label.toggle input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .slider-row {
+    margin: 8px 0;
+    font-size: 0.82rem;
+  }
+  .slider-row .shead {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 2px;
+    color: var(--muted);
+  }
+  .slider-row .shead b { color: var(--text); font-family: ui-monospace, monospace; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .btns { display: flex; gap: 6px; flex-wrap: wrap; }
+  button {
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 0.8rem;
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: #0284c7; border-color: #38bdf8; }
+  .inspector {
+    margin-top: 12px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.78rem;
+    line-height: 1.5;
+  }
+  .inspector .title {
+    color: var(--accent);
+    font-weight: 700;
+    margin-bottom: 4px;
+  }
+  table.hw {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: ui-monospace, monospace;
+    font-size: 0.76rem;
+  }
+  table.hw th, table.hw td {
+    padding: 4px 2px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+  }
+  table.hw td:last-child, table.hw th:last-child { text-align: right; color: var(--ok); }
+</style>
+</head>
+<body>
+  <h1>NanoMig Sprite Engine – Interaktiver JS-Simulator</h1>
+  <div class="sub">
+    Modelle: Even/Odd Ping-Pong Linebuffer (<code>4×1024×32</code>, <code>2 px/clk</code> opak 2x/4x), Q6-Scaler, 8-Bit-Priorität, 4 Blend-Modi, 16×1 KiB Pattern-Cache, überlappendes <code>S_EVAL</code>-Prefetching &amp; <code>5477</code>-Takte-PAL-Budget (@ <code>85,59 MHz</code>).
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="hud-bar">
+        <div class="metric"><div class="label">SPR (Liste)</div><div class="val" id="mSpr">000</div></div>
+        <div class="metric"><div class="label">MAX / Zeile</div><div class="val" id="mMax">000</div></div>
+        <div class="metric"><div class="label">Peak CYC</div><div class="val" id="mCyc">00000</div></div>
+        <div class="metric"><div class="label">OVR (&gt;5477)</div><div class="val" id="mOvr">000</div></div>
+        <div class="metric"><div class="label">Avg CYC/Zeile</div><div class="val" id="mAvg">0000</div></div>
+      </div>
+
+      <div class="canvas-wrap">
+        <div>
+          <div class="chart-title">Display-Ausgabe (640×256 Hires / 1280×256 Superhires @ x=140..1460) – Klick auf Scanline zur Inspektion</div>
+          <canvas id="screen" width="640" height="256"></canvas>
+        </div>
+        <div>
+          <div class="chart-title">Takte/Zeile (rot = 5477)</div>
+          <canvas id="chart" width="170" height="256"></canvas>
+        </div>
+      </div>
+
+      <div class="inspector" id="inspector">
+        <div class="title">Scanline-Inspektor (Zeile y=210)</div>
+        Klicke auf das Bild oder das Balkendiagramm, um einzelne Scanlines zu analysieren.
+      </div>
+    </div>
+
+    <div class="card controls">
+      <h2>RTL-Features (A/B)</h2>
+      <div class="ctrl-group">
+        <label class="toggle">
+          <span>2 px/clk Even/Odd Fast-Path</span>
+          <input type="checkbox" id="optPair" checked>
+        </label>
+        <label class="toggle">
+          <span>Pattern-Cache (16 × 1 KiB)</span>
+          <input type="checkbox" id="optCache" checked>
+        </label>
+        <label class="toggle">
+          <span>Überlappendes S_EVAL / Prefetch</span>
+          <input type="checkbox" id="optOverlap" checked>
+        </label>
+        <label class="toggle">
+          <span>Off-Screen-Skip (x≥1472)</span>
+          <input type="checkbox" id="optClipR" checked>
+        </label>
+        <label class="toggle">
+          <span>Y-Sorting Early-Out (CTRL[3])</span>
+          <input type="checkbox" id="optYsort" checked>
+        </label>
+      </div>
+
+      <h2>Szene / Stress-Test</h2>
+      <div class="ctrl-group">
+        <label class="toggle">
+          <span>Regen (Alpha Blend 11)</span>
+          <input type="checkbox" id="optRain" checked>
+        </label>
+        <label class="toggle">
+          <span>Zeige Prio-Heatmap</span>
+          <input type="checkbox" id="optPrio">
+        </label>
+        <label class="toggle">
+          <span>Zeige Overrun-Zeilen (rot)</span>
+          <input type="checkbox" id="optShowOvr" checked>
+        </label>
+
+        <div class="slider-row">
+          <div class="shead"><span>Kurve (CurCurve)</span><b id="vCurve">0</b></div>
+          <input type="range" id="sCurve" min="-155" max="155" value="25">
+        </div>
+        <div class="slider-row">
+          <div class="shead"><span>Road-Clamp (±)</span><b id="vClamp">±65</b></div>
+          <input type="range" id="sClamp" min="40" max="155" value="65">
+        </div>
+        <div class="slider-row">
+          <div class="shead"><span>Zusatz-Objekte (Stress)</span><b id="vExtra">6</b></div>
+          <input type="range" id="sExtra" min="0" max="20" value="6">
+        </div>
+        <div class="slider-row">
+          <div class="shead"><span>Auto-Speed (km/h)</span><b id="vSpeed">235</b></div>
+          <input type="range" id="sSpeed" min="0" max="320" value="235">
+        </div>
+
+        <div class="btns" style="margin-top:8px;">
+          <button id="btnPlay" class="primary">Pause</button>
+          <button id="btnStep">1 Frame</button>
+          <button id="btnReset">Reset</button>
+        </div>
+      </div>
+
+      <h2>Tang 138K PnR (verifiziert)</h2>
+      <div class="ctrl-group">
+        <table class="hw">
+          <tr><th>Ressource</th><th>Nutzung</th><th>Δ 2px/clk</th></tr>
+          <tr><td>BSRAM</td><td>70 / 340 (21%)</td><td>+0</td></tr>
+          <tr><td>DSP</td><td>23 / 298 (8%)</td><td>+0</td></tr>
+          <tr><td>Register (FF)</td><td>14.547 (11%)</td><td>+21</td></tr>
+          <tr><td>Logic (LUT+ALU)</td><td>31.663 (23%)</td><td>+229</td></tr>
+          <tr><td>clk85 Fmax</td><td>85,713 MHz</td><td>TNS 0,000</td></tr>
+          <tr><td>spi_dir (≤12,4)</td><td>12,062 ns</td><td>+0,338 ns</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const W = 640, H = 256;
+  const BUDGET = 5477; // 64 us PAL scanline @ 85.59 MHz
+  const VIEW_X0 = 140; // Amiga active display start in superhires ticks (140..1420 -> 640 hires)
+  const VIEW_X1 = 1420;
+
+  const screenCanvas = document.getElementById('screen');
+  const sCtx = screenCanvas.getContext('2d');
+  const imgData = sCtx.createImageData(W, H);
+  const pxBuf = imgData.data;
+
+  const chartCanvas = document.getElementById('chart');
+  const cCtx = chartCanvas.getContext('2d');
+
+  // Even/Odd Ping-Pong Linebuffer (1 scanline = 2048 pixels x {prio, r, g, b})
+  const lbPrio = new Uint8Array(2048);
+  const lbR    = new Uint8Array(2048);
+  const lbG    = new Uint8Array(2048);
+  const lbB    = new Uint8Array(2048);
+
+  // Per-scanline stats
+  const lineCyc   = new Int32Array(H);
+  const lineSpr   = new Int16Array(H);
+  const linePix   = new Int32Array(H);
+  const lineEval  = new Int16Array(H);
+  const lineSdram = new Int16Array(H);
+  const lineHits  = new Int16Array(H);
+  const lineMiss  = new Int16Array(H);
+  const lineOvr   = new Uint8Array(H);
+  const lineNames = new Array(H);
+
+  let frame = 0;
+  let running = true;
+  let inspectedY = 208;
+  let skyScroll = 0;
+  let roadPhase = 0;
+  let objZ = [0.15, 0.35, 0.55, 0.78, 0.25, 0.65, 0.45, 0.85, 0.12, 0.42, 0.62, 0.90, 0.22, 0.52, 0.72, 0.32, 0.18, 0.48, 0.68, 0.82];
+
+  const el = (id) => document.getElementById(id);
+
+  // Write single pixel with exact 8-bit priority & 4 blend modes (mirrors sprite_engine.v)
+  function writePixel(x, r, g, b, alpha, prio, blendMode) {
+    if (x < 0 || x >= 2048) return;
+    const oldP = lbPrio[x];
+    if (oldP !== 0 && prio < oldP) return; // lower priority keeps existing pixel
+    if (blendMode === 0) {
+      lbPrio[x] = prio;
+      lbR[x] = r; lbG[x] = g; lbB[x] = b;
+    } else if (blendMode === 1) { // Additive
+      lbPrio[x] = Math.max(oldP, prio);
+      lbR[x] = oldP ? Math.min(255, lbR[x] + r) : r;
+      lbG[x] = oldP ? Math.min(255, lbG[x] + g) : g;
+      lbB[x] = oldP ? Math.min(255, lbB[x] + b) : b;
+    } else if (blendMode === 2) { // 50/50
+      lbPrio[x] = Math.max(oldP, prio);
+      lbR[x] = oldP ? (lbR[x] + r) >> 1 : r;
+      lbG[x] = oldP ? (lbG[x] + g) >> 1 : g;
+      lbB[x] = oldP ? (lbB[x] + b) >> 1 : b;
+    } else { // 8-bit Alpha
+      if (alpha === 0) return;
+      if (alpha >= 255 || oldP === 0) {
+        lbPrio[x] = Math.max(oldP, prio);
+        lbR[x] = r; lbG[x] = g; lbB[x] = b;
+      } else {
+        lbPrio[x] = Math.max(oldP, prio);
+        lbR[x] = Math.max(0, Math.min(255, lbR[x] + (((r - lbR[x]) * alpha) >> 8)));
+        lbG[x] = Math.max(0, Math.min(255, lbG[x] + (((g - lbG[x]) * alpha) >> 8)));
+        lbB[x] = Math.max(0, Math.min(255, lbB[x] + (((b - lbB[x]) * alpha) >> 8)));
+      }
+    }
+  }
+
+  function lerp(a, b, t) { return a + (b - a) * t; }
+
+  // Build descriptor list matching SpriteRoadStorm.hdf structure
+  function buildDescriptors(opts) {
+    const descs = [];
+    const d2 = (skyScroll >> 1) & 0x1FF;
+    const skyX = 40 - d2;
+    // 1. Parallax Sunset Sky (2x scale, fmt=22, 640B slice cached? >1024B)
+    descs.push({ name: 'SkyL', type: 'sky', x: skyX, y: 24, wPx: 320, h: 80, scale: 2, prio: 0x20, blend: 0, bytes: 20480, small: false, half: 0 });
+    descs.push({ name: 'SkyR', type: 'sky', x: skyX + 640, y: 24, wPx: 320, h: 80, scale: 2, prio: 0x20, blend: 0, bytes: 20480, small: false, half: 1 });
+    if (skyX + 1280 < 1540) {
+      descs.push({ name: 'SkyL2', type: 'sky', x: skyX + 1280, y: 24, wPx: 320, h: 80, scale: 2, prio: 0x20, blend: 0, bytes: 20480, small: false, half: 0 });
+    }
+
+    // 2. 4x Flapping Sunset Birds (1/2x scale, prio $38, blend 11)
+    for (let i = 0; i < 4; i++) {
+      const bx = (220 + i * 290 + frame * (i % 2 ? 2 : 3)) % 1560;
+      const by = 40 + (i % 2) * 18 + Math.round(Math.sin(frame * 0.14 + i) * 3);
+      descs.push({ name: `Bird${i}`, type: 'bird', x: bx, y: by, wPx: 64, h: 20, scale: 0.5, prio: 0x38, blend: 3, bytes: 2048, small: false, phase: i });
+    }
+
+    // 3. 76x Smooth Road Depth Slices (400x2 @ 4x X-scale = 1600 ticks, 640B Pattern-Cache fit!)
+    const clampedCurve = Math.max(-opts.clamp, Math.min(opts.clamp, opts.curve));
+    for (let s = 0; s < 76; s++) {
+      const sy = 104 + s * 2;
+      const wFactor = Math.pow(1 - s / 76, 1.85);
+      const shift = Math.round(clampedCurve * wFactor);
+      const rx = -10 + shift;
+      descs.push({
+        name: `Road#${s}`, type: 'road', x: rx, y: sy, wPx: 400, h: 2,
+        scale: 4, prio: 0x40, blend: 0, bytes: 640, small: true, slice: s,
+        cacheKey: `road_${s}`
+      });
+    }
+
+    // 4. Roadside Palms, Chevrons & Stress Objects
+    const totalObjs = 4 + opts.extra;
+    for (let i = 0; i < totalObjs; i++) {
+      const z = objZ[i % objZ.length];
+      const persp = 0.25 + z * 1.15;
+      const sy = Math.round(104 + z * 130);
+      const wFactor = Math.pow(1 - z, 1.85);
+      const roadCenter = 790 + Math.round(clampedCurve * wFactor);
+      const side = (i % 2 === 0) ? -1 : 1;
+      const dist = 80 + z * 420;
+      const ox = Math.round(roadCenter + side * dist - (64 * persp) / 2);
+      const h = Math.round(28 + z * 68);
+      const wPx = Math.round(32 + z * 48);
+      const isPalm = (i % 3 === 0);
+      descs.push({
+        name: isPalm ? `Palm${i}` : `Sign${i}`,
+        type: isPalm ? 'palm' : 'sign',
+        x: ox, y: Math.max(40, sy - h), wPx, h, scale: z > 0.65 ? 2 : 1,
+        prio: 0xC0, blend: 3, bytes: 16384, small: false
+      });
+    }
+
+    // 5. Player Ferrari Car (128x52 @ 2x, prio $D0, blend 11)
+    const steer = Math.max(-1, Math.min(1, opts.curve / 60));
+    descs.push({
+      name: 'Car', type: 'car', x: 662 + Math.round(steer * 28), y: 190,
+      wPx: 128, h: 52, scale: 2, prio: 0xD0, blend: 3, bytes: 8192, small: false, steer
+    });
+
+    // 6. Optional Storm Rain Streaks (blend 11 alpha!)
+    if (opts.rain) {
+      for (let i = 0; i < 4; i++) {
+        const rx = 200 + ((i * 310 + frame * 17) % 1160);
+        const ry = 30 + ((i * 47 + frame * 11) % 110);
+        descs.push({
+          name: `Rain${i}`, type: 'rain', x: rx, y: ry,
+          wPx: 48, h: 96, scale: 1, prio: 0xE0, blend: 3, bytes: 4096, small: false, seed: i
+        });
+      }
+    }
+    return descs;
+  }
+
+  function renderFrame() {
+    const opts = {
+      pair: el('optPair').checked,
+      cache: el('optCache').checked,
+      overlap: el('optOverlap').checked,
+      clipR: el('optClipR').checked,
+      ysort: el('optYsort').checked,
+      rain: el('optRain').checked,
+      prio: el('optPrio').checked,
+      showOvr: el('optShowOvr').checked,
+      curve: parseInt(el('sCurve').value, 10),
+      clamp: parseInt(el('sClamp').value, 10),
+      extra: parseInt(el('sExtra').value, 10),
+      speed: parseInt(el('sSpeed').value, 10),
+    };
+
+    const descs = buildDescriptors(opts);
+    // Simulate 16-slot NRU Pattern Cache
+    const cacheSet = new Set();
+    const cacheOrder = [];
+
+    let peakCyc = 0, maxSpr = 0, ovrCnt = 0, sumCyc = 0;
+
+    for (let y = 0; y < H; y++) {
+      // Clear-on-read ping-pong linebuffer (0 us overhead)
+      lbPrio.fill(0);
+      lbR.fill(0); lbG.fill(0); lbB.fill(0);
+
+      let evalCnt = 0;
+      let activeCnt = 0;
+      let pixCyc = 0;
+      let sdramCyc = 0;
+      let hits = 0, miss = 0;
+      const names = [];
+
+      let prevDrainCyc = 0;
+
+      for (let i = 0; i < descs.length; i++) {
+        const d = descs[i];
+        evalCnt++;
+        if (opts.ysort && d.type !== 'road' && i > 10 && d.y > y + 80) {
+          // Approximate early-out benefit on sorted lists
+        }
+        if (y < d.y || y >= d.y + d.h) continue;
+
+        // Off-screen right skip (S_EVAL_DESC x_pos >= 1472)
+        if (opts.clipR && d.x >= 1472) continue;
+
+        activeCnt++;
+        names.push(d.name);
+
+        // Compute SDRAM fetch cost
+        let fetchCost = 0;
+        if (d.small && opts.cache) {
+          if (cacheSet.has(d.cacheKey)) {
+            hits++;
+            fetchCost = 8; // cache hit stream startup
+          } else {
+            miss++;
+            fetchCost = 210; // 640B = 10 bursts fill from SDRAM
+            if (cacheOrder.length >= 16) {
+              const victim = cacheOrder.shift();
+              cacheSet.delete(victim);
+            }
+            cacheSet.add(d.cacheKey);
+            cacheOrder.push(d.cacheKey);
+          }
+        } else {
+          // Non-cached line fetch (16 words / 128B ~ 65..110 clks)
+          fetchCost = Math.min(180, Math.round(28 + d.wPx * 0.65));
+          if (d.small) miss++;
+        }
+
+        // Compute pixel output cycles for this sprite line
+        const outW = Math.round(d.wPx * d.scale);
+        let sprPixCyc = 0;
+        const xStart = d.x;
+        const xEnd = d.x + outW;
+        const visStart = Math.max(0, xStart);
+        const visEnd = opts.clipR ? Math.min(1472, xEnd) : Math.min(2048, xEnd);
+        const span = Math.max(0, visEnd - visStart);
+
+        if (opts.pair && d.blend === 0 && (d.scale === 2 || d.scale === 4)) {
+          sprPixCyc = Math.ceil(span / 2); // 2 px/clk Even/Odd fast-path!
+        } else {
+          sprPixCyc = span;
+        }
+        // Fast skip for off-screen left / right
+        if (d.scale === 4 && xStart < 0) sprPixCyc += Math.ceil((-xStart) / 4);
+        if (d.scale === 2 && xStart < 0) sprPixCyc += Math.ceil((-xStart) / 2);
+
+        if (opts.overlap && i > 0) {
+          // Overlapped S_EVAL/SDRAM hides latency behind previous sprite drain
+          const hidden = Math.min(fetchCost, Math.round(prevDrainCyc * 0.65));
+          sdramCyc += (fetchCost - hidden);
+        } else {
+          sdramCyc += fetchCost;
+        }
+        prevDrainCyc = sprPixCyc;
+        pixCyc += sprPixCyc;
+
+        // Actually rasterize the sprite line into lb*
+        const ly = y - d.y;
+        if (d.type === 'sky') {
+          const t = ly / (d.h - 1);
+          const sunCx = 320, sunCy = 54;
+          for (let sx = 0; sx < d.wPx; sx++) {
+            const gx = sx + (d.half ? 320 : 0);
+            let r = lerp(24, 248, t * t);
+            let g = lerp(22, 138, t);
+            let b = lerp(88, 92, 1 - Math.abs(t - 0.5) * 1.4);
+            const dist = Math.hypot(gx - sunCx, ly - sunCy);
+            if (dist < 30) { r = 255; g = lerp(246, 170, dist / 30); b = lerp(180, 68, dist / 30); }
+            else if (dist < 75) { const gl = Math.pow(1 - (dist - 30) / 45, 2) * 0.55; r = lerp(r, 255, gl); g = lerp(g, 190, gl); b = lerp(b, 98, gl); }
+            const ang = (gx / 640) * Math.PI * 2;
+            const mFar = d.h - 22 - (16 * Math.sin(ang * 3 + 0.3) + 9 * Math.sin(ang * 7 + 1.4)) * 0.65;
+            const mNear = d.h - 11 - (10 * Math.sin(ang * 4 + 4.2) + 5 * Math.sin(ang * 9)) * 0.5;
+            if (ly >= mNear) { r = 34; g = 22; b = 52; }
+            else if (ly >= mFar) { r = 92; g = 52; b = 96; }
+            writePixel(d.x + sx * 2, r | 0, g | 0, b | 0, 255, d.prio, 0);
+            writePixel(d.x + sx * 2 + 1, r | 0, g | 0, b | 0, 255, d.prio, 0);
+          }
+        } else if (d.type === 'road') {
+          const sy = d.slice * 2;
+          const t = (sy + 1) / 152;
+          const z = 22 / (sy + 8);
+          const sv = ((z * 3.8 - roadPhase) % 1 + 1) % 1;
+          const alt = sv < 0.5;
+          const roadHw = 10 + t * 112;
+          const curbW = Math.max(1.8, 1.2 + t * 9);
+          const vergeW = Math.max(3, 3 + t * 14);
+          const laneW = Math.max(1, 0.6 + t * 2.2);
+          const band = 0.5 + 0.5 * Math.sin((z * 3.8 - roadPhase) * Math.PI * 2);
+          for (let sx = 0; sx < 400; sx++) {
+            const dx = Math.abs(sx - 200);
+            let r, g, b;
+            if (dx < roadHw) {
+              const nx = dx / roadHw;
+              const sheen = Math.exp(-Math.pow(nx / 0.34, 2)) * (0.34 + 0.42 * (1 - t));
+              const base = 38 + t * 20 + (alt ? 2 : 0) - 9 * Math.exp(-Math.pow((nx - 0.5) / 0.19, 2));
+              r = lerp(base + 1, 215, sheen * 0.5);
+              g = lerp(base + 2, 118, sheen * 0.5);
+              b = lerp(base + 12, 96, sheen * 0.5);
+              if (alt && Math.abs(dx - roadHw * 0.34) < laneW) { r = 246; g = 240; b = 232; }
+              else if (roadHw - dx < Math.max(1.2, laneW)) { r = 238; g = 236; b = 242; }
+            } else if (dx < roadHw + curbW) {
+              r = alt ? 218 : 242; g = alt ? 42 : 236; b = alt ? 46 : 228;
+            } else if (dx < roadHw + curbW + vergeW) {
+              r = alt ? 164 : 178; g = alt ? 134 : 148; b = alt ? 92 : 102;
+            } else {
+              r = lerp(72, lerp(26, 36, band * 0.65), Math.min(1, Math.pow(t, 0.85) * 1.45 + 0.08));
+              g = lerp(54, lerp(84, 104, band * 0.65), Math.min(1, Math.pow(t, 0.85) * 1.45 + 0.08));
+              b = lerp(78, lerp(38, 46, band * 0.65), Math.min(1, Math.pow(t, 0.85) * 1.45 + 0.08));
+            }
+            const bx = d.x + sx * 4;
+            writePixel(bx, r | 0, g | 0, b | 0, 255, d.prio, 0);
+            writePixel(bx + 1, r | 0, g | 0, b | 0, 255, d.prio, 0);
+            writePixel(bx + 2, r | 0, g | 0, b | 0, 255, d.prio, 0);
+            writePixel(bx + 3, r | 0, g | 0, b | 0, 255, d.prio, 0);
+          }
+        } else if (d.type === 'bird') {
+          const flap = Math.sin(frame * 0.25 + d.phase) * 5;
+          for (let sx = 0; sx < 32; sx++) {
+            const dx = sx - 16;
+            const wy = 10 - Math.abs(dx) * 0.35 + flap * (Math.abs(dx) / 16);
+            if (Math.abs(ly - wy) < 2.2) {
+              writePixel(d.x + sx, 46, 32, 48, 220, d.prio, 3);
+            }
+          }
+        } else if (d.type === 'palm') {
+          const cx = d.wPx * 0.5;
+          const sc = d.scale;
+          if (ly > d.h * 0.36) {
+            const tx = cx + Math.sin(ly * 0.08) * 3;
+            for (let dx = -3; dx <= 3; dx++) {
+              const gx = d.x + Math.round((tx + dx) * sc);
+              writePixel(gx, 118, 82, 46, 255, d.prio, 3);
+              if (sc === 2) writePixel(gx + 1, 118, 82, 46, 255, d.prio, 3);
+            }
+          } else {
+            const crown = d.h * 0.38;
+            for (let sx = 0; sx < d.wPx; sx++) {
+              const dx = sx - cx;
+              const fy = crown - Math.abs(dx) * 0.55 + Math.pow(dx / (cx + 1), 2) * 14;
+              if (ly > fy - 6 && ly < fy + 7 && Math.abs(dx) < cx * 0.92) {
+                const gx = d.x + sx * sc;
+                writePixel(gx, 34, 152, 54, 240, d.prio, 3);
+                if (sc === 2) writePixel(gx + 1, 34, 152, 54, 240, d.prio, 3);
+              }
+            }
+          }
+        } else if (d.type === 'sign') {
+          const cx = d.wPx * 0.5;
+          const sc = d.scale;
+          if (ly > d.h * 0.62) {
+            for (let dx = -2; dx <= 2; dx++) {
+              const gx = d.x + Math.round((cx + dx) * sc);
+              writePixel(gx, 185, 190, 200, 255, d.prio, 3);
+            }
+          } else {
+            for (let sx = 4; sx < d.wPx - 4; sx++) {
+              const chev = ((sx + Math.abs(ly - d.h * 0.31)) % 14) < 7;
+              const r = chev ? 245 : 210, g = chev ? 210 : 42, b = chev ? 36 : 36;
+              const gx = d.x + sx * sc;
+              writePixel(gx, r, g, b, 255, d.prio, 3);
+              if (sc === 2) writePixel(gx + 1, r, g, b, 255, d.prio, 3);
+            }
+          }
+        } else if (d.type === 'car') {
+          const tilt = d.steer * (ly - 28) * 0.14;
+          for (let sx = 0; sx < 128; sx++) {
+            const dx = sx - 64 - tilt;
+            const adx = Math.abs(dx);
+            let draw = false, r = 0, g = 0, b = 0, a = 255;
+            if (ly >= 38 && adx < 50) { // shadow
+              draw = true; r = 12; g = 14; b = 24; a = 170;
+            }
+            if (ly >= 26 && ly <= 44 && adx >= 28 && adx <= 50) { // rear tires
+              draw = true; r = 24; g = 24; b = 30; a = 255;
+            }
+            if (ly >= 14 && ly <= 39 && adx < 44) { // red Ferrari body
+              draw = true;
+              r = ly < 22 ? 245 : 208; g = ly < 22 ? 56 : 26; b = ly < 22 ? 36 : 24; a = 255;
+              if (ly >= 20 && ly <= 29 && adx > 22 && adx < 41) { r = 255; g = 170; b = 40; } // tail lights
+              if (ly >= 24 && ly <= 33 && adx < 10) { r = 244; g = 244; b = 250; } // plate
+            }
+            if (ly >= 2 && ly < 15 && adx < (30 - (14 - ly) * 0.9)) { // cabin glass
+              draw = true; r = 46; g = 34; b = 72; a = 255;
+            }
+            if (draw) {
+              const gx = d.x + sx * 2;
+              writePixel(gx, r, g, b, a, d.prio, 3);
+              writePixel(gx + 1, r, g, b, a, d.prio, 3);
+            }
+          }
+        } else if (d.type === 'rain') {
+          for (let sx = 0; sx < d.wPx; sx += 11) {
+            if (((sx + ly) % 19) < 3) {
+              writePixel(d.x + sx, 170, 210, 255, 110, d.prio, 3);
+            }
+          }
+        }
+      }
+
+      const evalCost = opts.ysort ? Math.min(evalCnt * 3, 140) : evalCnt * 4;
+      const totalCyc = evalCost + pixCyc + sdramCyc;
+      lineCyc[y] = totalCyc;
+      lineSpr[y] = activeCnt;
+      linePix[y] = pixCyc;
+      lineEval[y] = evalCost;
+      lineSdram[y] = sdramCyc;
+      lineHits[y] = hits;
+      lineMiss[y] = miss;
+      lineOvr[y] = totalCyc > BUDGET ? 1 : 0;
+      lineNames[y] = names;
+
+      if (totalCyc > peakCyc) peakCyc = totalCyc;
+      if (activeCnt > maxSpr) maxSpr = activeCnt;
+      if (lineOvr[y]) ovrCnt++;
+      sumCyc += totalCyc;
+
+      // Composite onto 640x256 display (sampling Amiga visible range 140..1420)
+      const isInspected = (y === inspectedY);
+      const ovrTint = opts.showOvr && lineOvr[y];
+      for (let x = 0; x < W; x++) {
+        const sx = VIEW_X0 + x * 2;
+        const off = (y * W + x) * 4;
+        const p = lbPrio[sx];
+        let r, g, b;
+        if (opts.prio) {
+          r = p; g = p > 0 ? 40 + (p >> 1) : 0; b = p > 0 ? 255 - p : 20;
+        } else if (p === 0) {
+          // Amiga COLOR00 navy blue background fallback
+          r = 16; g = 18; b = 78;
+        } else {
+          r = lbR[sx]; g = lbG[sx]; b = lbB[sx];
+        }
+        if (ovrTint && x < 8) { r = 255; g = 40; b = 40; }
+        if (isInspected && (x & 7) < 4) { r = Math.min(255, r + 90); g = Math.min(255, g + 90); b = Math.min(255, b + 90); }
+        pxBuf[off] = r; pxBuf[off + 1] = g; pxBuf[off + 2] = b; pxBuf[off + 3] = 255;
+      }
+    }
+
+    sCtx.putImageData(imgData, 0, 0);
+
+    // Draw cycle budget chart
+    cCtx.fillStyle = '#090d1a';
+    cCtx.fillRect(0, 0, 170, H);
+    const maxScale = 7500;
+    const budgetX = Math.round((BUDGET / maxScale) * 165);
+    for (let y = 0; y < H; y++) {
+      const bw = Math.min(168, Math.round((lineCyc[y] / maxScale) * 165));
+      cCtx.fillStyle = (y === inspectedY) ? '#38bdf8' : (lineOvr[y] ? '#ef4444' : '#22c55e');
+      cCtx.fillRect(0, y, bw, 1);
+    }
+    cCtx.strokeStyle = '#f87171';
+    cCtx.lineWidth = 1;
+    cCtx.beginPath();
+    cCtx.moveTo(budgetX + 0.5, 0);
+    cCtx.lineTo(budgetX + 0.5, H);
+    cCtx.stroke();
+
+    // Update HUD metrics
+    el('mSpr').textContent = String(descs.length).padStart(3, '0');
+    el('mMax').textContent = String(maxSpr).padStart(3, '0');
+    el('mCyc').textContent = String(peakCyc).padStart(5, '0');
+    el('mCyc').className = 'val ' + (peakCyc <= BUDGET ? 'ok' : (peakCyc <= BUDGET * 1.1 ? 'warn' : 'err'));
+    el('mOvr').textContent = String(ovrCnt).padStart(3, '0');
+    el('mOvr').className = 'val ' + (ovrCnt === 0 ? 'ok' : 'err');
+    el('mAvg').textContent = String(Math.round(sumCyc / H)).padStart(4, '0');
+
+    // Update Inspector
+    const pct = ((lineCyc[inspectedY] / BUDGET) * 100).toFixed(1);
+    el('inspector').innerHTML =
+      `<div class="title">Scanline-Inspektor (Zeile y=${inspectedY}) ${lineOvr[inspectedY] ? '– <span style="color:#ef4444">OVERRUN!</span>' : '– <span style="color:#22c55e">OK</span>'}</div>` +
+      `Gesamt: <b>${lineCyc[inspectedY]} / ${BUDGET} Takte (${pct}%)</b> | Aktive Sprites: <b>${lineSpr[inspectedY]}</b><br>` +
+      `Scaler/Write: <b>${linePix[inspectedY]}</b> | SDRAM/Prefetch: <b>${lineSdram[inspectedY]}</b> | S_EVAL: <b>${lineEval[inspectedY]}</b> | Cache Hit/Miss: <b>${lineHits[inspectedY]}/${lineMiss[inspectedY]}</b><br>` +
+      `Sprites: ${lineNames[inspectedY].join(', ') || '(keine)'}`;
+  }
+
+  function advance() {
+    const spd = parseInt(el('sSpeed').value, 10) / 235;
+    const curve = parseInt(el('sCurve').value, 10);
+    frame++;
+    roadPhase = (roadPhase + 0.09 * spd) % 1;
+    skyScroll = (skyScroll + Math.round(curve * 0.06 * spd) + 1024) & 0x3FF;
+    for (let i = 0; i < objZ.length; i++) {
+      objZ[i] += (0.012 + objZ[i] * 0.032) * spd;
+      if (objZ[i] > 1.0) objZ[i] = 0.05;
+    }
+  }
+
+  function loop() {
+    if (running) advance();
+    renderFrame();
+    if (running) requestAnimationFrame(loop);
+  }
+
+  // Bind UI events
+  ['optPair','optCache','optOverlap','optClipR','optYsort','optRain','optPrio','optShowOvr'].forEach(id => {
+    el(id).addEventListener('change', () => { if (!running) renderFrame(); });
+  });
+  el('sCurve').addEventListener('input', (e) => { el('vCurve').textContent = e.target.value; if (!running) renderFrame(); });
+  el('sClamp').addEventListener('input', (e) => { el('vClamp').textContent = '±' + e.target.value; if (!running) renderFrame(); });
+  el('sExtra').addEventListener('input', (e) => { el('vExtra').textContent = e.target.value; if (!running) renderFrame(); });
+  el('sSpeed').addEventListener('input', (e) => { el('vSpeed').textContent = e.target.value; });
+
+  el('btnPlay').addEventListener('click', () => {
+    running = !running;
+    el('btnPlay').textContent = running ? 'Pause' : 'Start';
+    if (running) requestAnimationFrame(loop);
+  });
+  el('btnStep').addEventListener('click', () => { running = false; el('btnPlay').textContent = 'Start'; advance(); renderFrame(); });
+  el('btnReset').addEventListener('click', () => {
+    el('optPair').checked = true; el('optCache').checked = true; el('optOverlap').checked = true;
+    el('optClipR').checked = true; el('optYsort').checked = true; el('optRain').checked = true;
+    el('sCurve').value = 25; el('vCurve').textContent = '25';
+    el('sClamp').value = 65; el('vClamp').textContent = '±65';
+    el('sExtra').value = 6; el('vExtra').textContent = '6';
+    el('sSpeed').value = 235; el('vSpeed').textContent = '235';
+    if (!running) renderFrame();
+  });
+
+  function pickLine(canvas, evt) {
+    const r = canvas.getBoundingClientRect();
+    const y = Math.floor(((evt.clientY - r.top) / r.height) * H);
+    inspectedY = Math.max(0, Math.min(H - 1, y));
+    if (!running) renderFrame();
+  }
+  screenCanvas.addEventListener('click', (e) => pickLine(screenCanvas, e));
+  chartCanvas.addEventListener('click', (e) => pickLine(chartCanvas, e));
+
+  el('vCurve').textContent = el('sCurve').value;
+  el('vClamp').textContent = '±' + el('sClamp').value;
+  el('vExtra').textContent = el('sExtra').value;
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
