@@ -142,6 +142,17 @@ module nanomig (
    output        ddr3_mode_en_out,
    output        ddr3_hz60_out,
    output [23:0] ddr3_rgb24_out,
+   // Phase 2: Optional 720p DDR3 Framebuffer Scanout Interface
+   input  [23:0] fb_rgb24_in,
+   input         fb_underflow_in,
+   output        ddr3_fb_en_out,
+   output [1:0]  ddr3_fb_fmt_out,
+   output [29:0] ddr3_fb_ptr_out,
+   output [15:0] ddr3_fb_stride_out,
+   output [23:0] ddr3_bg_rgb_out,
+   output        fb_pal_we_out,
+   output [7:0]  fb_pal_waddr_out,
+   output [23:0] fb_pal_wdata_out,
 `endif
 
    // 32-Channel Audio Extension DMA master
@@ -1817,6 +1828,16 @@ minimig minimig
         .ddr3_mode_en_out     ( ddr3_mode_en_out     ),
         .ddr3_hz60_out        ( ddr3_hz60_out        ),
         .ddr3_rgb24_out       ( ddr3_rgb24_out       ),
+        .fb_rgb24_in          ( fb_rgb24_in          ),
+        .fb_underflow_in      ( fb_underflow_in      ),
+        .ddr3_fb_en_out       ( ddr3_fb_en_out       ),
+        .ddr3_fb_fmt_out      ( ddr3_fb_fmt_out      ),
+        .ddr3_fb_ptr_out      ( ddr3_fb_ptr_out      ),
+        .ddr3_fb_stride_out   ( ddr3_fb_stride_out   ),
+        .ddr3_bg_rgb_out      ( ddr3_bg_rgb_out      ),
+        .fb_pal_we_out        ( fb_pal_we_out        ),
+        .fb_pal_waddr_out     ( fb_pal_waddr_out     ),
+        .fb_pal_wdata_out     ( fb_pal_wdata_out     ),
 `endif
 
         // 32-Channel Audio Extension DMA master

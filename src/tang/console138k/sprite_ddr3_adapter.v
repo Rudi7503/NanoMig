@@ -49,6 +49,16 @@ module sprite_ddr3_adapter #(
     output wire        wr_busy,
     output reg         wr_done_pulse,  // 1-cycle pulse on clk when write committed
 
+    // Phase 2: High-Priority 720p Framebuffer Line-Burst Master (ddr3_ui_clk domain, 0 extra 256b FFs!)
+    input  wire        fb_burst_req,
+    input  wire [29:0] fb_burst_byte_addr,
+    input  wire [7:0]  fb_burst_blocks_m1,
+    output wire        fb_burst_busy,
+    output reg         fb_burst_done,
+    output wire        fb_wr_en,
+    output reg  [7:0]  fb_wr_idx,
+    output wire [255:0] fb_wr_data,
+
     // DDR3 Controller User Interface (ui_clk = 100 MHz domain)
     input  wire        ddr3_ui_clk,
     input  wire        ddr3_init_calib_complete,
@@ -222,10 +232,20 @@ module sprite_ddr3_adapter #(
     localparam U_RD_C1  = 3'd4;
     localparam U_RD_W1  = 3'd5;
     localparam U_B8_W1  = 3'd6;
+    localparam U_FB_BST = 3'd7;
 
     (* syn_preserve = 1 *) reg req_s1, req_s2;
     reg req_s3;
     wire req_edge_ui = (req_s2 != req_s3);
+    reg  req_pending_ui; // latches sprite/upload request if it arrives during U_FB_BST!
+    reg [8:0] fb_cmd_rem;
+    reg [8:0] fb_rd_rem;
+    reg [3:0] fb_inflight;
+    reg [DDR_ADDR_WIDTH-1:0] fb_ddr_addr;
+
+    assign fb_burst_busy = (u_state == U_FB_BST);
+    assign fb_wr_en      = (u_state == U_FB_BST) && ddr3_rd_data_valid;
+    assign fb_wr_data    = ddr3_rd_data;
     (* syn_preserve = 1 *) reg dd_s1, dd_s2;
     reg dd_s3;
     reg dd_seen;
@@ -282,6 +302,13 @@ module sprite_ddr3_adapter #(
             req_s1            <= 1'b0;
             req_s2            <= 1'b0;
             req_s3            <= 1'b0;
+            req_pending_ui    <= 1'b0;
+            fb_cmd_rem        <= 9'd0;
+            fb_rd_rem         <= 9'd0;
+            fb_inflight       <= 4'd0;
+            fb_ddr_addr       <= {DDR_ADDR_WIDTH{1'b0}};
+            fb_burst_done     <= 1'b0;
+            fb_wr_idx         <= 8'd0;
             dd_s1             <= 1'b0;
             dd_s2             <= 1'b0;
             dd_s3             <= 1'b0;
@@ -314,13 +341,28 @@ module sprite_ddr3_adapter #(
             dd_s1  <= del_done_tgl_c;
             dd_s2  <= dd_s1;
             dd_s3  <= dd_s2;
+            fb_burst_done <= 1'b0;
+            if (req_edge_ui)
+                req_pending_ui <= 1'b1;
 
             case (u_state)
                 U_IDLE: begin
                     ddr3_cmd_en      <= 1'b0;
                     ddr3_wr_data_en  <= 1'b0;
                     ddr3_wr_data_end <= 1'b0;
-                    if (ddr3_init_calib_complete && req_edge_ui) begin
+                    if (ddr3_init_calib_complete && fb_burst_req && !fb_burst_done) begin
+                        // High-priority pipelined 720p framebuffer line burst (up to 8 reads in flight!)
+                        fb_ddr_addr   <= byte_to_ddr_addr(fb_burst_byte_addr) + {{(DDR_ADDR_WIDTH-4){1'b0}}, 4'd8};
+                        ddr3_cmd      <= 3'b001;
+                        ddr3_addr     <= byte_to_ddr_addr(fb_burst_byte_addr);
+                        ddr3_cmd_en   <= 1'b1;
+                        fb_cmd_rem    <= {1'b0, fb_burst_blocks_m1}; // remaining AFTER first command queued in ddr3_cmd_en
+                        fb_rd_rem     <= {1'b0, fb_burst_blocks_m1} + 9'd1;
+                        fb_inflight   <= 4'd0;
+                        fb_wr_idx     <= 8'd0;
+                        u_state       <= U_FB_BST;
+                    end else if (ddr3_init_calib_complete && (req_edge_ui || req_pending_ui)) begin
+                        req_pending_ui <= 1'b0;
                         u_base_byte <= req_byte_addr_c;
                         u_word_off  <= req_word_off_c;
                         u_unaligned <= req_unaligned_c;
@@ -444,6 +486,45 @@ module sprite_ddr3_adapter #(
                         resp_data_ui <= assemble_4x64(rd_blk0, ddr3_rd_data, u_word_off);
                         ack_tgl_ui   <= ~ack_tgl_ui;
                         u_state      <= U_IDLE;
+                    end
+                end
+
+                U_FB_BST: begin
+                    // Pipelined 256-bit DDR3 burst read directly into 8x SDPB linebuffer (0 staging FFs!)
+                    begin: fb_bst_blk
+                        reg [3:0] next_inflight;
+                        next_inflight = fb_inflight
+                                      + (cmd_fire_ui ? 4'd1 : 4'd0)
+                                      - (ddr3_rd_data_valid ? 4'd1 : 4'd0);
+                        fb_inflight <= next_inflight;
+
+                        if (cmd_fire_ui) begin
+                            if ((fb_cmd_rem != 9'd0) && (next_inflight < 4'd8)) begin
+                                fb_cmd_rem  <= fb_cmd_rem - 9'd1;
+                                ddr3_addr   <= fb_ddr_addr;
+                                fb_ddr_addr <= fb_ddr_addr + {{(DDR_ADDR_WIDTH-4){1'b0}}, 4'd8};
+                                ddr3_cmd_en <= 1'b1;
+                            end else begin
+                                ddr3_cmd_en <= 1'b0;
+                            end
+                        end else if (!ddr3_cmd_en && (fb_cmd_rem != 9'd0) && (next_inflight < 4'd8)) begin
+                            ddr3_addr   <= fb_ddr_addr;
+                            fb_ddr_addr <= fb_ddr_addr + {{(DDR_ADDR_WIDTH-4){1'b0}}, 4'd8};
+                            fb_cmd_rem  <= fb_cmd_rem - 9'd1;
+                            ddr3_cmd_en <= 1'b1;
+                        end
+
+                        if (ddr3_rd_data_valid) begin
+                            fb_wr_idx <= fb_wr_idx + 8'd1;
+                            if (fb_rd_rem == 9'd1) begin
+                                fb_rd_rem     <= 9'd0;
+                                fb_burst_done <= 1'b1;
+                                ddr3_cmd_en   <= 1'b0;
+                                u_state       <= U_IDLE;
+                            end else begin
+                                fb_rd_rem <= fb_rd_rem - 9'd1;
+                            end
+                        end
                     end
                 end
 

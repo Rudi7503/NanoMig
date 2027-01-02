@@ -68,6 +68,10 @@ module sprite_engine (
     output wire        ext_wr_req,
     output wire [29:0] ext_wr_byte_addr,
     output wire [63:0] ext_wr_data,
+    // Phase 2: Sprite palette write mirror for 720p CLUT8 framebuffer
+    output wire        pal_wr_en_out,
+    output wire [7:0]  pal_wr_addr_out,
+    output wire [23:0] pal_wr_data_out,
 `endif
 
     // Final Composited Video Output
@@ -117,6 +121,9 @@ module sprite_engine (
     assign ext_wr_req       = ul_wr_pending;
     assign ext_wr_byte_addr = ul_wr_addr_sys;
     assign ext_wr_data      = ul_wr_data_sys;
+    assign pal_wr_en_out    = pal_reg_we;
+    assign pal_wr_addr_out  = pal_commit_addr;
+    assign pal_wr_data_out  = pal_write_data;
 `endif
 
     // CDC from clk_sys (28.57 MHz) -> clk_render (85.59 MHz) for DMA registers & video strobes

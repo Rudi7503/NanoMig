@@ -198,6 +198,16 @@ pll_720p u_pll_720p (
 wire        ddr3_mode_en;
 wire        ddr3_hz60;
 wire [23:0] ddr3_rgb24;
+wire [23:0] ddr3_fb_rgb24;
+wire        ddr3_fb_underflow;
+wire        ddr3_fb_en;
+wire [1:0]  ddr3_fb_fmt;
+wire [29:0] ddr3_fb_ptr;
+wire [15:0] ddr3_fb_stride;
+wire [23:0] ddr3_bg_rgb;
+wire        ddr3_fb_pal_we;
+wire [7:0]  ddr3_fb_pal_waddr;
+wire [23:0] ddr3_fb_pal_wdata;
 wire [10:0] hdmi_cx;
 wire [9:0]  hdmi_cy;
 wire        v720_vblank;
@@ -932,6 +942,16 @@ nanomig nanomig
  .ddr3_mode_en_out(ddr3_mode_en),
  .ddr3_hz60_out(ddr3_hz60),
  .ddr3_rgb24_out(ddr3_rgb24),
+ .fb_rgb24_in(ddr3_fb_rgb24),
+ .fb_underflow_in(ddr3_fb_underflow),
+ .ddr3_fb_en_out(ddr3_fb_en),
+ .ddr3_fb_fmt_out(ddr3_fb_fmt),
+ .ddr3_fb_ptr_out(ddr3_fb_ptr),
+ .ddr3_fb_stride_out(ddr3_fb_stride),
+ .ddr3_bg_rgb_out(ddr3_bg_rgb),
+ .fb_pal_we_out(ddr3_fb_pal_we),
+ .fb_pal_waddr_out(ddr3_fb_pal_waddr),
+ .fb_pal_wdata_out(ddr3_fb_pal_wdata),
 `endif
 
  .audio_dma_req(audio_dma_req),
@@ -1309,6 +1329,25 @@ ddr3_sprite_subsystem u_ddr3_sub (
 	.wr_data                  ( ddr3_wr_data             ),
 	.wr_busy                  ( ddr3_wr_busy             ),
 	.wr_done_pulse            ( ddr3_wr_done_pulse       ),
+	.clk_sys                  ( clk_28m                  ),
+	.clk_vid                  ( clk_hdmi_pix             ),
+	.fb_mode_en               ( ddr3_mode_en             ),
+	.fb_en                    ( ddr3_fb_en               ),
+	.fb_fmt                   ( ddr3_fb_fmt              ),
+	.fb_ptr_active            ( ddr3_fb_ptr              ),
+	.fb_stride                ( ddr3_fb_stride           ),
+	.fb_bg_rgb                ( ddr3_bg_rgb              ),
+	.fb_pal_we                ( ddr3_fb_pal_we           ),
+	.fb_pal_waddr             ( ddr3_fb_pal_waddr        ),
+	.fb_pal_wdata             ( ddr3_fb_pal_wdata        ),
+	.v720_vbl_pulse           ( v720_vbl_pulse           ),
+	.v720_line_swap           ( v720_line_swap           ),
+	.v720_render_y            ( v720_render_y            ),
+	.hdmi_cx                  ( hdmi_cx                  ),
+	.hdmi_cy                  ( hdmi_cy                  ),
+	.hz60                     ( hz60_h2                  ),
+	.fb_rgb24                 ( ddr3_fb_rgb24            ),
+	.fb_underflow_sys         ( ddr3_fb_underflow        ),
 	.ddr3_init_calib_complete ( ddr3_init_calib_complete ),
 	.ddr3_pll_lock            ( ddr3_pll_lock            ),
 	.ui_clk_out               ( ddr3_ui_clk_out          ),
@@ -1696,6 +1735,18 @@ flash #(.READ_DELAY(0)) flash (
 /* -------------------- LCD video and audio -------------------- */
 
 wire vreset, vpal, interlace, short_frame;
+`ifdef SPR_USE_DDR3
+// Keep video_analyzer.changed=1 during 720p and for 128 clk_28m cycles after 720p -> 576p exit
+// so vreset fires cleanly AFTER hdmi_mode_rst_cnt finishes and re-centers 720x576@50Hz pixel-exact!
+reg [7:0] va_resync_cnt = 8'd0;
+always @(posedge clk_28m) begin
+    if (!pll_lock || ddr3_mode_en)
+        va_resync_cnt <= 8'd128;
+    else if (va_resync_cnt != 8'd0)
+        va_resync_cnt <= va_resync_cnt - 8'd1;
+end
+wire va_resync_576p = ddr3_mode_en || (va_resync_cnt != 8'd0);
+`endif
 video_analyzer video_analyzer (
     .clk         ( clk_28m   ),
     .hs          ( hs_n      ),
@@ -1703,6 +1754,9 @@ video_analyzer video_analyzer (
     .pal         ( vpal      ),
     .short_frame ( short_frame ),
     .screen      ( osd_video_screen ),
+`ifdef SPR_USE_DDR3
+    .resync      ( va_resync_576p ),
+`endif
     .interlace   ( interlace ),
     .vreset      ( vreset    )
 );
@@ -2016,8 +2070,111 @@ always @(posedge clk_28m) begin
 end
 wire [7:0]  diag_spi_flags = { diag_spi_f_sys, diag_spi_f_cmd0, diag_spi_f_cmd8, diag_spi_f_cmd4,
                                diag_spi_f_sdc, diag_spi_f_osd, spi_intn, jtagseln };
-wire [31:0] diag_row0 = { diag_spi_sys_cnt, diag_spi_start_cnt, diag_spi_first_cmd, diag_spi_last_cmd };
-wire [31:0] diag_row1 = { diag_spi_dout0,   diag_spi_dout1,     diag_spi_flags,     diag_spi_last_din };
+
+// 2 MBaud 8N1 UART sniffer on bl616_tx (M13) in 50 MHz clk domain (exact 25 clks/bit, 0 impact on clk85/clk28).
+// Parses BL616's "Unexpected status reply: XX/YY/ZZ/WW" so diag_row0 shows exact {b0, b1, core_id, coldboot}!
+(* syn_preserve = 1 *) reg diag_uart_s0 = 1'b1;
+(* syn_preserve = 1 *) reg diag_uart_s1 = 1'b1;
+(* syn_preserve = 1 *) reg diag_uart_s2 = 1'b1;
+reg [1:0]  diag_uart_st        = 2'd0;
+reg [4:0]  diag_uart_div       = 5'd0;
+reg [2:0]  diag_uart_bidx      = 3'd0;
+reg [7:0]  diag_uart_shreg     = 8'd0;
+reg [7:0]  diag_uart_rx_cnt    = 8'd0;
+reg [7:0]  diag_uart_match_cnt = 8'd0;
+reg [31:0] diag_uart_last4     = 32'h0000_0000;
+reg [31:0] diag_uart_reply     = 32'hDEAD_BEEF;
+reg [31:0] diag_uart_cap       = 32'd0;
+reg [1:0]  diag_uart_pst       = 2'd0;
+reg [3:0]  diag_uart_cidx      = 4'd0;
+wire [3:0] diag_uart_hex       = (diag_uart_shreg >= 8'h41) ? (diag_uart_shreg[3:0] + 4'd9) : diag_uart_shreg[3:0];
+
+always @(posedge clk) begin
+    diag_uart_s0 <= bl616_tx;
+    diag_uart_s1 <= diag_uart_s0;
+    diag_uart_s2 <= diag_uart_s1;
+    case (diag_uart_st)
+        2'd0: begin
+            if (diag_uart_s2 && !diag_uart_s1) begin
+                diag_uart_st  <= 2'd1;
+                diag_uart_div <= 5'd12;
+            end
+        end
+        2'd1: begin
+            if (diag_uart_div == 5'd0) begin
+                if (!diag_uart_s1) begin
+                    diag_uart_st   <= 2'd2;
+                    diag_uart_div  <= 5'd24;
+                    diag_uart_bidx <= 3'd0;
+                end else begin
+                    diag_uart_st <= 2'd0;
+                end
+            end else begin
+                diag_uart_div <= diag_uart_div - 5'd1;
+            end
+        end
+        2'd2: begin
+            if (diag_uart_div == 5'd0) begin
+                diag_uart_shreg <= { diag_uart_s1, diag_uart_shreg[7:1] };
+                diag_uart_div   <= 5'd24;
+                if (diag_uart_bidx == 3'd7)
+                    diag_uart_st <= 2'd3;
+                else
+                    diag_uart_bidx <= diag_uart_bidx + 3'd1;
+            end else begin
+                diag_uart_div <= diag_uart_div - 5'd1;
+            end
+        end
+        2'd3: begin
+            if (diag_uart_div == 5'd0) begin
+                diag_uart_st <= 2'd0;
+                if (diag_uart_s1) begin
+                    if (diag_uart_rx_cnt != 8'hFF) diag_uart_rx_cnt <= diag_uart_rx_cnt + 8'd1;
+                    diag_uart_last4 <= { diag_uart_last4[23:0], diag_uart_shreg };
+                    case (diag_uart_pst)
+                        2'd0: if (diag_uart_shreg == 8'h79) diag_uart_pst <= 2'd1; // 'y'
+                        2'd1: begin
+                            if (diag_uart_shreg == 8'h3A) diag_uart_pst <= 2'd2; // ':'
+                            else if (diag_uart_shreg != 8'h79) diag_uart_pst <= 2'd0;
+                        end
+                        2'd2: begin
+                            if (diag_uart_shreg == 8'h20) begin // ' '
+                                diag_uart_pst  <= 2'd3;
+                                diag_uart_cidx <= 4'd0;
+                            end else if (diag_uart_shreg == 8'h79) diag_uart_pst <= 2'd1;
+                            else diag_uart_pst <= 2'd0;
+                        end
+                        2'd3: begin
+                            case (diag_uart_cidx)
+                                4'd0:  begin diag_uart_cap[31:28] <= diag_uart_hex; diag_uart_cidx <= 4'd1; end
+                                4'd1:  begin diag_uart_cap[27:24] <= diag_uart_hex; diag_uart_cidx <= 4'd2; end
+                                4'd2:  if (diag_uart_shreg == 8'h2F) diag_uart_cidx <= 4'd3; else diag_uart_pst <= 2'd0;
+                                4'd3:  begin diag_uart_cap[23:20] <= diag_uart_hex; diag_uart_cidx <= 4'd4; end
+                                4'd4:  begin diag_uart_cap[19:16] <= diag_uart_hex; diag_uart_cidx <= 4'd5; end
+                                4'd5:  if (diag_uart_shreg == 8'h2F) diag_uart_cidx <= 4'd6; else diag_uart_pst <= 2'd0;
+                                4'd6:  begin diag_uart_cap[15:12] <= diag_uart_hex; diag_uart_cidx <= 4'd7; end
+                                4'd7:  begin diag_uart_cap[11:8]  <= diag_uart_hex; diag_uart_cidx <= 4'd8; end
+                                4'd8:  if (diag_uart_shreg == 8'h2F) diag_uart_cidx <= 4'd9; else diag_uart_pst <= 2'd0;
+                                4'd9:  begin diag_uart_cap[7:4]   <= diag_uart_hex; diag_uart_cidx <= 4'd10; end
+                                4'd10: begin
+                                    diag_uart_reply <= { diag_uart_cap[31:4], diag_uart_hex };
+                                    if (diag_uart_match_cnt != 8'hFF) diag_uart_match_cnt <= diag_uart_match_cnt + 8'd1;
+                                    diag_uart_pst <= 2'd0;
+                                end
+                                default: diag_uart_pst <= 2'd0;
+                            endcase
+                        end
+                    endcase
+                end
+            end else begin
+                diag_uart_div <= diag_uart_div - 5'd1;
+            end
+        end
+    endcase
+end
+
+wire [31:0] diag_row0 = (diag_uart_match_cnt != 8'd0) ? diag_uart_reply : diag_uart_last4;
+wire [31:0] diag_row1 = { diag_uart_rx_cnt, diag_uart_match_cnt, diag_spi_flags, diag_spi_start_cnt };
 `else
 wire diag_crc_ok = !diag_bad_wr_cnt && (diag_flash_64 == diag_sdram_64) && (diag_flash_64 != 64'd0);
 wire [7:0] diag_boot_byte = { rom_done, diag_crc_ok, diag_cpu_rst_n, diag_seen_rd, diag_rd_active, diag_bus_stage };

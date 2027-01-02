@@ -34,6 +34,27 @@ module ddr3_sprite_subsystem (
     output wire        wr_busy,
     output wire        wr_done_pulse,
 
+    // Phase 2: Optional 1280x720p DDR3 Framebuffer Scanout Interface
+    input  wire        clk_sys,
+    input  wire        clk_vid,
+    input  wire        fb_mode_en,
+    input  wire        fb_en,
+    input  wire [1:0]  fb_fmt,
+    input  wire [29:0] fb_ptr_active,
+    input  wire [15:0] fb_stride,
+    input  wire [23:0] fb_bg_rgb,
+    input  wire        fb_pal_we,
+    input  wire [7:0]  fb_pal_waddr,
+    input  wire [23:0] fb_pal_wdata,
+    input  wire        v720_vbl_pulse,
+    input  wire        v720_line_swap,
+    input  wire [9:0]  v720_render_y,
+    input  wire [10:0] hdmi_cx,
+    input  wire [9:0]  hdmi_cy,
+    input  wire        hz60,
+    output wire [23:0] fb_rgb24,
+    output wire        fb_underflow_sys,
+
     // Status
     output wire        ddr3_init_calib_complete,
     output wire        ddr3_pll_lock,
@@ -151,6 +172,47 @@ module ddr3_sprite_subsystem (
         .IO_ddr_dqs_n        (ddr_dqs_n)
     );
 
+    wire         fb_burst_req;
+    wire [29:0]  fb_burst_byte_addr;
+    wire [7:0]   fb_burst_blocks_m1;
+    wire         fb_burst_busy;
+    wire         fb_burst_done;
+    wire         fb_wr_en;
+    wire [7:0]   fb_wr_idx;
+    wire [255:0] fb_wr_data;
+
+    ddr3_fb_scanout u_fb_scanout (
+        .rst_n              (spr_rst_n),
+        .clk_sys            (clk_sys),
+        .mode_en            (fb_mode_en),
+        .fb_en              (fb_en),
+        .fb_fmt             (fb_fmt),
+        .fb_ptr_active      (fb_ptr_active),
+        .fb_stride          (fb_stride),
+        .bg_rgb             (fb_bg_rgb),
+        .pal_we             (fb_pal_we),
+        .pal_waddr          (fb_pal_waddr),
+        .pal_wdata          (fb_pal_wdata),
+        .clk_vid            (clk_vid),
+        .v720_vbl_pulse     (v720_vbl_pulse),
+        .v720_line_swap     (v720_line_swap),
+        .v720_render_y      (v720_render_y),
+        .hdmi_cx            (hdmi_cx),
+        .hdmi_cy            (hdmi_cy),
+        .hz60               (hz60),
+        .fb_rgb24           (fb_rgb24),
+        .fb_underflow_sys   (fb_underflow_sys),
+        .ui_clk             (ui_clk),
+        .fb_burst_req       (fb_burst_req),
+        .fb_burst_byte_addr (fb_burst_byte_addr),
+        .fb_burst_blocks_m1 (fb_burst_blocks_m1),
+        .fb_burst_busy      (fb_burst_busy),
+        .fb_burst_done      (fb_burst_done),
+        .fb_wr_en           (fb_wr_en),
+        .fb_wr_idx          (fb_wr_idx),
+        .fb_wr_data         (fb_wr_data)
+    );
+
     sprite_ddr3_adapter #(
         .DDR_ADDR_WIDTH (29),
         .ADDR_SHIFT     (2),
@@ -169,6 +231,14 @@ module ddr3_sprite_subsystem (
         .wr_data                  (wr_data),
         .wr_busy                  (wr_busy),
         .wr_done_pulse            (wr_done_pulse),
+        .fb_burst_req             (fb_burst_req),
+        .fb_burst_byte_addr       (fb_burst_byte_addr),
+        .fb_burst_blocks_m1       (fb_burst_blocks_m1),
+        .fb_burst_busy            (fb_burst_busy),
+        .fb_burst_done            (fb_burst_done),
+        .fb_wr_en                 (fb_wr_en),
+        .fb_wr_idx                (fb_wr_idx),
+        .fb_wr_data               (fb_wr_data),
         .ddr3_ui_clk              (ui_clk),
         .ddr3_init_calib_complete (ddr3_init_calib_complete),
         .ddr3_cmd_rdy             (cmd_ready),

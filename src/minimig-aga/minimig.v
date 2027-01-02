@@ -316,6 +316,17 @@ module minimig
 	output        ddr3_mode_en_out,
 	output        ddr3_hz60_out,
 	output [23:0] ddr3_rgb24_out,
+	// Phase 2: Optional 720p DDR3 Framebuffer Scanout Interface
+	input  [23:0] fb_rgb24_in,
+	input         fb_underflow_in,
+	output        ddr3_fb_en_out,
+	output [1:0]  ddr3_fb_fmt_out,
+	output [29:0] ddr3_fb_ptr_out,
+	output [15:0] ddr3_fb_stride_out,
+	output [23:0] ddr3_bg_rgb_out,
+	output        fb_pal_we_out,
+	output [7:0]  fb_pal_waddr_out,
+	output [23:0] fb_pal_wdata_out,
 `endif
 
 	// 32-Channel Audio Extension DMA master
@@ -754,9 +765,24 @@ always @(posedge clk or posedge reset) begin
 end
 wire v720_vbl_rise_sys = v720_vbl_s2 && !v720_vbl_s3;
 
-assign ddr3_mode_en_out = ddr3_mode_en;
-assign ddr3_hz60_out    = ddr3_hz60;
-assign ddr3_rgb24_out   = {red, green, blue};
+wire        spr_pal_we;
+wire [7:0]  spr_pal_waddr;
+wire [23:0] spr_pal_wdata;
+wire        ddr3_fb_pal_we;
+wire [7:0]  ddr3_fb_pal_waddr;
+wire [23:0] ddr3_fb_pal_wdata;
+
+assign ddr3_mode_en_out   = ddr3_mode_en;
+assign ddr3_hz60_out      = ddr3_hz60;
+assign ddr3_rgb24_out     = {red, green, blue};
+assign ddr3_fb_en_out     = ddr3_fb_en;
+assign ddr3_fb_fmt_out    = ddr3_fb_fmt;
+assign ddr3_fb_ptr_out    = ddr3_fb_ptr;
+assign ddr3_fb_stride_out = ddr3_fb_stride;
+assign ddr3_bg_rgb_out    = ddr3_bg_rgb;
+assign fb_pal_we_out      = ddr3_fb_pal_we || spr_pal_we;
+assign fb_pal_waddr_out   = ddr3_fb_pal_we ? ddr3_fb_pal_waddr : spr_pal_waddr;
+assign fb_pal_wdata_out   = ddr3_fb_pal_we ? ddr3_fb_pal_wdata : spr_pal_wdata;
 `endif
 
 (* syn_noprune = 1 *) sprite_engine SPRITE_ENGINE (
@@ -785,8 +811,8 @@ assign ddr3_rgb24_out   = {red, green, blue};
 	.vid_read_en     (ddr3_mode_vid ? v720_read_en         : ~amiga_hb_v2),
 	.clip_xmax       (ddr3_mode_vid ? 11'd1280             : 11'd2047),
 
-	// Denise Native Video Tap (bypassed when DDR3-only MODE_EN=1!)
-	.amiga_rgb       (ddr3_mode_vid ? ddr3_bg_rgb : {denise_r, denise_g, denise_b}),
+	// Denise Native Video Tap (bypassed when DDR3-only MODE_EN=1; Phase 2 feeds fb_rgb24_in which falls back to bg_rgb!)
+	.amiga_rgb       (ddr3_mode_vid ? fb_rgb24_in : {denise_r, denise_g, denise_b}),
 	.sprsel_aligned  (ddr3_mode_vid ? 1'b0        : denise_sprsel),
 	.pf_front_opaque (ddr3_mode_vid ? 1'b0        : denise_pf_front),
 	.pf_any_opaque   (ddr3_mode_vid ? 1'b0        : denise_pf_any),
@@ -822,6 +848,9 @@ assign ddr3_rgb24_out   = {red, green, blue};
 	.ext_wr_req      (spr_ext_wr_req),
 	.ext_wr_byte_addr(spr_ext_wr_byte_addr),
 	.ext_wr_data     (spr_ext_wr_data),
+	.pal_wr_en_out   (spr_pal_we),
+	.pal_wr_addr_out (spr_pal_waddr),
+	.pal_wr_data_out (spr_pal_wdata),
 `endif
 
 	// Final Video Output
@@ -844,14 +873,17 @@ ddr3_gfx_ctrl u_ddr3_gfx_ctrl (
 	.vblank_pulse  (ddr3_mode_en ? v720_vbl_rise_sys : sof),
 	.cur_line      (ddr3_mode_en ? {1'b0, v720_line_s2} : vpos),
 	.ddr3_calib    (spr_ext_wr_calib),
-	.fb_underflow  (1'b0),
+	.fb_underflow  (fb_underflow_in),
 	.mode_en       (ddr3_mode_en),
 	.fb_en         (ddr3_fb_en),
 	.fb_fmt        (ddr3_fb_fmt),
 	.hz60          (ddr3_hz60),
 	.fb_ptr_active (ddr3_fb_ptr),
 	.fb_stride     (ddr3_fb_stride),
-	.bg_rgb        (ddr3_bg_rgb)
+	.bg_rgb        (ddr3_bg_rgb),
+	.fb_pal_we     (ddr3_fb_pal_we),
+	.fb_pal_waddr  (ddr3_fb_pal_waddr),
+	.fb_pal_wdata  (ddr3_fb_pal_wdata)
 );
 `endif
 

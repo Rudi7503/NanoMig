@@ -45,13 +45,19 @@ module ddr3_gfx_ctrl (
     output reg         hz60,
     output reg  [29:0] fb_ptr_active,
     output reg  [15:0] fb_stride,
-    output wire [23:0] bg_rgb
+    output wire [23:0] bg_rgb,
+
+    // Optional Dedicated FB Palette Write Port ($DFF850 IDX, $DFF852 HI, $DFF854 LO)
+    output reg         fb_pal_we,
+    output reg  [7:0]  fb_pal_waddr,
+    output reg  [23:0] fb_pal_wdata
 );
 
     reg [13:0] fb_ptr_h_staged;
     reg [29:0] fb_ptr_staged;
     reg        fb_ptr_updated;
     reg [7:0]  bg_r, bg_g, bg_b;
+    reg [7:0]  fb_pal_idx;
     reg        reg_wr_d;
 
     wire reg_wr_now   = reg_cs && reg_we;
@@ -74,8 +80,13 @@ module ddr3_gfx_ctrl (
             bg_r            <= 8'h00;
             bg_g            <= 8'h00;
             bg_b            <= 8'h00;
+            fb_pal_idx      <= 8'h00;
+            fb_pal_we       <= 1'b0;
+            fb_pal_waddr    <= 8'h00;
+            fb_pal_wdata    <= 24'h000000;
         end else begin
-            reg_wr_d <= reg_wr_now;
+            reg_wr_d  <= reg_wr_now;
+            fb_pal_we <= 1'b0;
 
             if (reg_wr_pulse) begin
                 case (reg_addr)
@@ -101,6 +112,18 @@ module ddr3_gfx_ctrl (
                     end
                     4'd6: begin // $DFF84C DDR3_BG_B
                         bg_b <= reg_wdata[7:0];
+                    end
+                    4'd8: begin // $DFF850 DDR3_FB_PAL_IDX
+                        fb_pal_idx <= reg_wdata[7:0];
+                    end
+                    4'd9: begin // $DFF852 DDR3_FB_PAL_HI (00RR)
+                        fb_pal_wdata[23:16] <= reg_wdata[7:0];
+                    end
+                    4'd10: begin // $DFF854 DDR3_FB_PAL_LO (GGBB -> commit & auto-inc)
+                        fb_pal_wdata[15:0] <= reg_wdata;
+                        fb_pal_waddr       <= fb_pal_idx;
+                        fb_pal_we          <= 1'b1;
+                        fb_pal_idx         <= fb_pal_idx + 8'd1;
                     end
                     default: ;
                 endcase

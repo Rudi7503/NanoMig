@@ -11,6 +11,9 @@ module video_analyzer
  input		  hs,
  input		  vs,
  input [1:0]      screen, // standard, overscan or wide screen jailbars enabled
+`ifdef SPR_USE_DDR3
+ input            resync, // force vreset re-centering after 720p -> 576p return
+`endif
  output reg       pal,         // pal mode detected
  output reg       short_frame, // short frame has two lines less
  output reg       interlace,   // interlace modes have one line less
@@ -33,6 +36,10 @@ always @(posedge clk) begin
     screenD <= screen;   
     if(screenD != screen)
         changed <= 1'b1;   
+`ifdef SPR_USE_DDR3
+    if(resync)
+        changed <= 1'b1;
+`endif
    
     // ---- hsync processing -----
     hsD <= hs;

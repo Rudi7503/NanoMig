@@ -149,7 +149,9 @@ INS_LOC "sysctrl/command_7_s0" R102C114;
 IO_LOC "spi_irqn" U15; // UART TX
 IO_PORT "spi_irqn" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
 
-NET_LOC "jtagseln" V_JTAGSELN;
+// Disabled V_JTAGSELN: pll_lock=0 during 12 ms PLL_INIT startup latched GW5AST-138C back into JTAG mode,
+// leaving TDO (U13 / spi_dir) Hi-Z (BL616 read 00/00/00/00 144/144 times!). Mode button still recovers JTAG.
+// NET_LOC "jtagseln" V_JTAGSELN;
 
 IO_LOC "bl616_jtagsel" V14;
 IO_PORT "bl616_jtagsel" PULL_MODE=UP IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
